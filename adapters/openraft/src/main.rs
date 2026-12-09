@@ -7,7 +7,7 @@ use bench_common::{
     diagnostics::Diagnostics,
     model::{Command, Outcome},
     net::{self, Handler},
-    Config, Reply, Request, CONTRACT,
+    Config, Reply, Request, CLIENT_TIMEOUT_MS, CONTRACT, ELECTION_TICKS, HEARTBEAT_TICKS,
 };
 use openraft::{BasicNode, Config as RaftConfig, Raft, ServerState, SnapshotPolicy};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -23,6 +23,7 @@ struct Service {
     voters: BTreeMap<u64, BasicNode>,
     admission: Arc<Semaphore>,
     diagnostics: Diagnostics,
+    adapter_settings: serde_json::Value,
 }
 #[async_trait]
 impl Handler for Service {
@@ -37,7 +38,9 @@ impl Handler for Service {
                     "implementation":"openraft","node_id":self.id,"leader":m.state==ServerState::Leader,
                     "contract":CONTRACT,"application":self.app.stats(),"engine":self.logs.stats(),
                     "diagnostics":self.diagnostics.status_snapshot(),
-                    "election_timeout_ms":[1000,2000],"heartbeat_ms":100})),
+                    "adapter_settings":self.adapter_settings,
+                    "election_timeout_ms":self.adapter_settings["election_timeout_ms"],
+                    "heartbeat_ms":self.adapter_settings["heartbeat_ms"]})),
                     ..Reply::default()
                 }
             }
@@ -73,7 +76,7 @@ impl Handler for Service {
                 self.diagnostics
                     .proposals_submitted(std::slice::from_ref(&command));
                 match tokio::time::timeout(
-                    Duration::from_secs(10),
+                    Duration::from_millis(CLIENT_TIMEOUT_MS),
                     self.raft.client_write(command.clone()),
                 )
                 .await
@@ -113,6 +116,7 @@ impl Handler for Service {
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<()> {
     let config = Config::load()?;
+    config.validate_adapter("openraft")?;
     if config.pipelined_durability {
         anyhow::bail!("pipelined durability is a Rafter-only mode")
     }
@@ -130,9 +134,9 @@ async fn main() -> Result<()> {
     let cfg = Arc::new(
         RaftConfig {
             cluster_name: config.cluster.clone(),
-            election_timeout_min: 1000,
-            election_timeout_max: 2000,
-            heartbeat_interval: 100,
+            election_timeout_min: ELECTION_TICKS * config.tick_ms,
+            election_timeout_max: 2 * ELECTION_TICKS * config.tick_ms,
+            heartbeat_interval: HEARTBEAT_TICKS * config.tick_ms,
             snapshot_policy: SnapshotPolicy::Never,
             max_payload_entries: config.batch_size as _,
             ..RaftConfig::default()
@@ -160,8 +164,9 @@ async fn main() -> Result<()> {
             .keys()
             .map(|&id| (id, BasicNode::default()))
             .collect(),
-        admission: Arc::new(Semaphore::new(config.capacity)),
+        admission: Arc::new(Semaphore::new(config.client_capacity())),
         diagnostics,
+        adapter_settings: config.adapter_settings("openraft"),
     };
     net::serve(config, service).await?;
     raft.shutdown().await?;

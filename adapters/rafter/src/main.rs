@@ -10,7 +10,7 @@ use anyhow::Result;
 use bench_common::{
     actor::{Actor, Effect, Engine},
     model::{ApplicationSnapshot, Applied, Command, DurableModel},
-    net, Config,
+    net, Config, APPEND_BYTES, ELECTION_TICKS, HEARTBEAT_TICKS,
 };
 use rafter::{
     ApplicationSnapshotKind, ApplicationSnapshotMetadata, ApplicationSnapshotVersion, Input,
@@ -431,12 +431,17 @@ impl Engine for Rafter {
         "empty_appends_by_reason":self.empty_appends.snapshot(),"replication_windows":self.replication_windows.snapshot(),
         "persistence_pipeline":self.node.stats(),"log_retirement":self.retirement.stats(),
         "persistence_diagnostics":persistence,"peer_group_commit_available":cfg!(feature = "peer-group-commit"),
-        "storage":"rafter native file stores","hard_state_backend":HARD_STATE_BACKEND,"election_ticks":"50 + 7*(node_id-1)"})
+        "storage":"rafter native file stores","hard_state_backend":HARD_STATE_BACKEND,
+        "election_ticks":ELECTION_TICKS,"election_jitter_ticks":ELECTION_TICKS})
     }
 }
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<()> {
     let config = Config::load()?;
+    config.validate_adapter("rafter")?;
+    if config.peer_batch_size > 1 && !cfg!(feature = "peer-group-commit") {
+        anyhow::bail!("peer group commit is unavailable in this build")
+    }
     if config.ordered_apply && !cfg!(feature = "ordered-apply") {
         anyhow::bail!("ordered apply is unavailable in this build")
     }
@@ -459,8 +464,12 @@ async fn main() -> Result<()> {
         .filter(|&id| id != config.id)
         .map(NodeId)
         .collect();
-    let node_config = NodeConfig::new(NodeId(config.id), peers, 50 + 7 * (config.id - 1))?
-        .with_max_inflight_appends(config.max_inflight_appends);
+    let node_config = NodeConfig::new(NodeId(config.id), peers, ELECTION_TICKS)?
+        .with_election_jitter_ticks(ELECTION_TICKS)
+        .with_heartbeat_interval_ticks(HEARTBEAT_TICKS)
+        .with_max_append_entries_bytes(APPEND_BYTES)
+        .with_max_inflight_appends(config.max_inflight_appends)
+        .with_max_inflight_bytes(config.max_inflight_appends * APPEND_BYTES);
     let recovered = Node::recover_with_storage_and_snapshot_store_applied_through(
         node_config,
         hard,

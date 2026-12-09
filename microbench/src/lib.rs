@@ -25,6 +25,11 @@ impl ReferenceApplication {
             .wrapping_add(payload.len() as u64);
         std::hint::black_box(self.applied_payload_bytes);
     }
+
+    /// Checks that a drained voter applied exactly the submitted payload bytes.
+    pub fn assert_applied_bytes(&self, expected: usize) {
+        assert_eq!(self.applied_payload_bytes, expected as u64);
+    }
 }
 
 /// Exact selected Rafter revision embedded by the evidence runner.
@@ -36,6 +41,21 @@ pub fn selected_rafter_revision() -> &'static str {
 /// Default proposal payload size, identical in all three harnesses for the C5
 /// serial and pipelined workloads.
 pub const PAYLOAD_BYTES: usize = 512;
+/// Shared approximate append budget. Native encodings account for metadata
+/// differently; OpenRaft exposes an entry count, translated for each fixed-size
+/// workload by [`append_entries_per_rpc`].
+pub const APPEND_BATCH_BYTES: usize = 512 * 1024;
+/// Explicit window for the two message-driven engines. OpenRaft owns its RPC
+/// scheduling and has no equivalent configurable in-flight append count.
+pub const MAX_INFLIGHT_APPENDS: usize = 8;
+
+/// Conservative fixed-payload translation of the append budget for OpenRaft.
+/// The 64-byte allowance is not a claim about its encoded RPC size. Both small
+/// workloads fit a complete burst; the large workload sends one entry per RPC.
+#[must_use]
+pub fn append_entries_per_rpc(payload_bytes: usize) -> u64 {
+    (APPEND_BATCH_BYTES / payload_bytes.saturating_add(64)).max(1) as u64
+}
 /// Large-payload probe: one application entry just under Rafter's default
 /// append-entry byte budget.
 pub const LARGE_PAYLOAD_BYTES: usize = 512 * 1024 - 64;
@@ -389,6 +409,22 @@ pub fn report_json(
     out.push_str("  \"harness\": \"bench-compare\",\n");
     let _ = writeln!(out, "  \"library\": \"{library}\",");
     let _ = writeln!(out, "  \"version\": \"{version}\",");
+    if matches!(library, "rafter" | "raft-rs" | "openraft") {
+        out.push_str("  \"comparison_contract\": \"three-voter-application-drain-v2\",\n");
+        out.push_str(
+            "  \"comparison_workloads\": [\"serial\", \"pipelined\", \"large_payload\"],\n",
+        );
+        out.push_str("  \"burst_completion_definition\": \"one explicit heartbeat then all three voters apply each burst before the next submission; throughput includes draining, latency ends at leader application\",\n");
+        if library == "openraft" {
+            let _ = writeln!(out,
+                "  \"replication_limits\": {{\"append_batch_bytes\": null, \"max_inflight_appends\": null, \"append_entries_by_workload\": {{\"serial\": {}, \"pipelined\": {}, \"large_payload\": {}}}}},",
+                append_entries_per_rpc(PAYLOAD_BYTES), append_entries_per_rpc(PAYLOAD_BYTES),
+                append_entries_per_rpc(LARGE_PAYLOAD_BYTES));
+        } else {
+            let _ = writeln!(out,
+                "  \"replication_limits\": {{\"append_batch_bytes\": {APPEND_BATCH_BYTES}, \"max_inflight_appends\": {MAX_INFLIGHT_APPENDS}, \"append_entries_by_workload\": null}},");
+        }
+    }
     let _ = writeln!(
         out,
         "  \"commit_latency_definition\": \"{commit_latency_definition}\","
@@ -398,4 +434,15 @@ pub fn report_json(
     out.push_str(&rendered.join(",\n"));
     out.push_str("\n  ]\n}");
     out
+}
+
+#[cfg(test)]
+mod comparison_tests {
+    use super::*;
+
+    #[test]
+    fn openraft_budget_fits_small_bursts_and_limits_large_rpcs_to_one_entry() {
+        assert!(append_entries_per_rpc(PAYLOAD_BYTES) >= PIPELINE_DEPTH as u64);
+        assert_eq!(append_entries_per_rpc(LARGE_PAYLOAD_BYTES), 1);
+    }
 }

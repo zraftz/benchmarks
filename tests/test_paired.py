@@ -1,13 +1,17 @@
 from pathlib import Path
 from types import SimpleNamespace
 import json
+import os
+import re
 import tempfile
+import textwrap
 import unittest
-from unittest.mock import patch
+import sys
+from unittest.mock import patch, mock_open
 from benchctl.paired import (archive_build, candidate_arms, combined_activation_failures,
                              completion_priority_activation_failures, openraft_arms,
                              ordered_arms, mode_flags, prepare_builds_and_smokes, qualify_machine,
-                             worker_smoke_scenarios)
+                             worker_smoke_scenarios, main as paired_main)
 from benchctl.evidence import digest
 from benchctl.feature_coverage import verdict as feature_coverage_verdict
 from benchctl.results import _execution_plan_errors, _expected_durable_cases
@@ -15,6 +19,21 @@ from benchctl.suite_plan import execution_plan, load_window_plan
 
 
 class PairedTests(unittest.TestCase):
+    def test_unavailable_pipeline_modes_fail_before_creating_evidence(self):
+        for option in ("--prior-mode", "--candidate-mode"):
+            with self.subTest(option=option), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                arguments = ["paired", "--prior", "a" * 40, "--candidate", "b" * 40,
+                             "--output", str(root / "results"), "--data-root", str(root / "data"),
+                             option, "pipeline"]
+                with patch.object(sys, "argv", arguments), \
+                        patch("benchctl.paired.prepare_builds_and_smokes") as prepare:
+                    with self.assertRaisesRegex(ValueError, "synchronous durable stepping"):
+                        paired_main()
+                prepare.assert_not_called()
+                self.assertFalse((root / "results").exists())
+                self.assertFalse((root / "data").exists())
+
     def test_hosted_paired_run_binds_exact_workflow_sha(self):
         workflow = (
             Path(__file__).parents[1] / ".github/workflows/baseline.yml"
@@ -33,6 +52,8 @@ class PairedTests(unittest.TestCase):
             "revision = load_selection(requested, pin, Path('.cache/rafter-refs.git'))['rev']",
             workflow,
         )
+        self.assertIn("CANDIDATE_REF: ${{ inputs.rafter_ref }}", workflow)
+        self.assertIn('if [[ "$CANDIDATE_REF" != *.json ]]; then CANDIDATE_REF="$CANDIDATE_SHA"; fi', workflow)
 
     def test_hosted_reclamation_run_is_same_code_and_bound_to_workflow_sha(self):
         workflow = (
@@ -46,6 +67,19 @@ class PairedTests(unittest.TestCase):
         self.assertIn("OPENRAFT_CONTROLS=none", workflow)
         self.assertIn("inputs.suite == 'microbench'", workflow)
         self.assertNotIn("--qualify-machine", workflow)
+
+    def test_hosted_reclamation_rejects_nonexact_refs_before_resolution(self):
+        workflow = (Path(__file__).parents[1] / ".github/workflows/baseline.yml").read_text()
+        blocks = re.findall(r"          python3 - <<'PY'\n(.*?)\n          PY", workflow, re.S)
+        source = textwrap.dedent(next(block for block in blocks if "from benchctl.selection import load_selection" in block))
+        for requested in ("components.json", "main", "v0.0.2-alpha.4"):
+            with self.subTest(requested=requested), \
+                    patch.dict(os.environ, {"RAFTER_REF": requested, "PRIOR_REF": "prior.json", "SUITE": "reclamation"}), \
+                    patch("builtins.open", mock_open(read_data=json.dumps({"rafter": {"rev": "a" * 40}}))), \
+                    patch("benchctl.selection.load_selection") as resolve:
+                with self.assertRaisesRegex(SystemExit, "reclamation requires blank rafter_ref or an exact"):
+                    exec(compile(source, "baseline-selection", "exec"), {})
+                resolve.assert_not_called()
 
     def test_hosted_numeric_list_defaults_remain_strings(self):
         workflow = (
@@ -97,9 +131,9 @@ class PairedTests(unittest.TestCase):
 
     def test_build_preparation_returns_archives_then_restores_selection(self):
         args = SimpleNamespace(
-            prior="a" * 40,
+            prior="prior-components.json",
             candidate="b" * 40,
-            prior_hard_state="journal",
+            prior_hard_state="replace",
             candidate_hard_state="wal",
             prior_peer_batch_size=1,
             prior_mode="inline",
@@ -108,12 +142,22 @@ class PairedTests(unittest.TestCase):
             candidate_durable_completion_priority=False,
         )
         captured = {"selection": b"original"}
+        current = dict(captured)
+        selection_starts = []
+
+        def select_components(ref):
+            selection_starts.append(dict(current))
+            current["selection"] = ref.encode()
+
+        def restore_components(original):
+            current.update(original)
+
         prior = {"source_digest": "prior"}
         candidate = {"source_digest": "candidate"}
         with tempfile.TemporaryDirectory() as temp, \
                 patch("benchctl.paired.capture_rafter_selection", return_value=captured), \
-                patch("benchctl.paired.restore_rafter_selection") as restore, \
-                patch("benchctl.paired.select_rafter") as select, \
+                patch("benchctl.paired.restore_rafter_selection", side_effect=restore_components) as restore, \
+                patch("benchctl.paired.select_rafter", side_effect=select_components) as select, \
                 patch("benchctl.paired.build") as build, \
                 patch("benchctl.paired.archive_build", side_effect=[prior, candidate]):
             root = Path(temp)
@@ -127,7 +171,9 @@ class PairedTests(unittest.TestCase):
             )
         self.assertEqual([call.args[0] for call in select.call_args_list], [args.prior, args.candidate])
         self.assertEqual(build.call_count, 2)
-        restore.assert_called_once_with(captured)
+        self.assertEqual(selection_starts, [captured, captured])
+        self.assertEqual([call.args[0] for call in restore.call_args_list], [captured, captured])
+        self.assertEqual(current, captured)
 
     def test_same_exact_source_and_features_archive_one_verified_build_twice(self):
         sha = "a" * 40
@@ -164,6 +210,38 @@ class PairedTests(unittest.TestCase):
             [call.args[0].name for call in archive.call_args_list],
             ["prior", "candidate"],
         )
+
+    def test_worker_smokes_use_each_adapters_supported_peer_batch(self):
+        args = SimpleNamespace(
+            prior="a" * 40, candidate="b" * 40,
+            prior_hard_state="wal", candidate_hard_state="wal",
+            prior_peer_batch_size=32, prior_mode="messages", candidate_mode="messages",
+            candidate_combine_peer_proposals=False, candidate_durable_completion_priority=False,
+        )
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("benchctl.paired.capture_rafter_selection", return_value={}), \
+                patch("benchctl.paired.restore_rafter_selection"), \
+                patch("benchctl.paired.select_rafter"), patch("benchctl.paired.build"), \
+                patch("benchctl.paired.archive_build", return_value={}), \
+                patch("benchctl.paired.subprocess.run") as smoke:
+            root = Path(temp)
+            output = root / "output"
+            output.mkdir()
+            prepare_builds_and_smokes(args, output, root / "work", root / "data", [1], [8])
+        commands = [call.args[0] for call in smoke.call_args_list]
+        self.assertEqual(len(commands), 7)
+        outputs = set()
+        for command in commands:
+            engine = command[command.index("--implementations") + 1]
+            cap = command[command.index("--peer-batch-size") + 1]
+            scenario = command[command.index("--scenario") + 1]
+            self.assertEqual(cap, "32" if engine == "rafter" else "1")
+            self.assertIn("--ordered-apply", command)
+            self.assertIn("--peer-message-stream", command)
+            if scenario == "snapshot-catchup":
+                self.assertEqual(engine, "rafter")
+            outputs.add(command[command.index("--output") + 1])
+        self.assertEqual(len(outputs), len(commands))
 
     def test_ordered_wal_modes_add_snapshot_catchup_smoke(self):
         base = ["durable-kv", "leader-loss", "follower-catchup"]

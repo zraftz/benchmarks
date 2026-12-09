@@ -6,7 +6,7 @@ use bench_common::{
     actor::{Actor, Effect, Engine},
     journal::Journal,
     model::{Applied, Command, DurableModel},
-    net, Config,
+    net, Config, APPEND_BYTES, ELECTION_TICKS, HEARTBEAT_TICKS,
 };
 use prost::Message as ProstMessage;
 use raft::{
@@ -51,13 +51,13 @@ impl RaftRs {
         store.wl().set_hardstate(hard);
         let cfg = RaftConfig {
             id: c.id,
-            election_tick: (50 + 7 * (c.id - 1)) as usize,
-            heartbeat_tick: 5,
+            election_tick: ELECTION_TICKS as usize,
+            heartbeat_tick: HEARTBEAT_TICKS as usize,
             applied,
             pre_vote: true,
             check_quorum: true,
-            max_size_per_msg: 512 * 1024,
-            max_inflight_msgs: 256,
+            max_size_per_msg: APPEND_BYTES as u64,
+            max_inflight_msgs: c.max_inflight_appends,
             ..RaftConfig::default()
         };
         let logger = slog::Logger::root(slog::Discard, slog::o!());
@@ -215,12 +215,14 @@ impl Engine for RaftRs {
         serde_json::json!({"term":self.node.raft.term,
         "commit_index":self.node.raft.raft_log.committed,"raft_syncs":self.journal.syncs,
         "raft_bytes":self.journal.bytes,"storage":"benchmark journal + MemStorage",
-        "election_ticks":"50 + 7*(node_id-1), raft-rs randomized timeout"})
+        "election_ticks":ELECTION_TICKS,
+        "randomized_election_ticks":self.node.raft.randomized_election_timeout()})
     }
 }
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<()> {
     let config = Config::load()?;
+    config.validate_adapter("raft-rs")?;
     if config.pipelined_durability {
         anyhow::bail!("pipelined durability is a Rafter-only mode")
     }

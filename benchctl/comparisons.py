@@ -28,7 +28,10 @@ def _canonical(value: Any) -> str:
 def incompatibilities(left: dict, right: dict) -> list[str]:
     reasons = []
     for field in COMPARABLE_FIELDS:
-        if _canonical(left.get(field)) != _canonical(right.get(field)):
+        # Two missing declarations are not evidence of equivalent semantics.
+        # Retain historical complete records, but never rank unknown boundaries.
+        if (left.get(field) in (None, "", {}) or right.get(field) in (None, "", {})
+                or _canonical(left[field]) != _canonical(right[field])):
             reasons.append(field)
     if left.get("qualification") != "passed" or right.get("qualification") != "passed":
         reasons.append("qualification")
@@ -40,6 +43,8 @@ def compare(left: dict, right: dict, metric: str, *, higher_is_better: bool) -> 
     reasons = incompatibilities(left, right)
     if reasons:
         raise NotComparable("not comparable: " + ", ".join(reasons))
+    if not left["metric_definitions"].get(metric):
+        raise NotComparable(f"not comparable: missing definition for {metric}")
     left_value = left.get("metrics", {}).get(metric, {}).get("median")
     right_value = right.get("metrics", {}).get(metric, {}).get("median")
     if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0

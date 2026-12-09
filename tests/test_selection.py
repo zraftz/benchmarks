@@ -6,10 +6,13 @@ import unittest
 from unittest.mock import patch
 
 from benchctl.selection import (
+    COMPARISON_MANIFESTS,
+    COMPARISON_VERSIONS,
     COMPONENT_PACKAGES,
     LOCKS,
     MANIFESTS,
     REPOSITORY,
+    REGISTRY_SOURCE,
     check_resolution,
     capture_rafter_selection,
     resolve_ref,
@@ -41,10 +44,24 @@ def fixture(root):
         manifest.write_text("[dependencies]\n" + "".join(
             f'{package} = {{ git = "{pin["url"]}", rev = "{pin["rev"]}" }}\n'
             for package, pin in packages.items()))
+    for name, comparisons in COMPARISON_MANIFESTS.items():
+        manifest = root / name
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        content = manifest.read_text() if manifest.exists() else "[dependencies]\n"
+        content += "".join(
+            f'{package} = {{ version = "={COMPARISON_VERSIONS[package]}", '
+            f'default-features = false, features = {json.dumps(sorted(features))} }}\n'
+            for package, features in comparisons.items()
+        )
+        manifest.write_text(content)
     lock = "".join(
         f'[[package]]\nname="{package}"\nversion="0.1.0"\nsource="{lock_source(pin)}"\n'
         for package, pin in packages.items())
-    lock += '[[package]]\nname="raft"\nversion="0.7.0"\n[[package]]\nname="openraft"\nversion="0.9.24"\n'
+    lock += "".join(
+        f'[[package]]\nname="{package}"\nversion="{version}"\n'
+        f'source="{REGISTRY_SOURCE}"\nchecksum="{"c" * 64}"\n'
+        for package, version in COMPARISON_VERSIONS.items()
+    )
     for name in LOCKS:
         (root / name).write_text(lock)
     (root / ".cache").mkdir()
@@ -160,3 +177,32 @@ class SelectionTests(unittest.TestCase):
             p.write_text(p.read_text().replace(OLD, NEW, 1))
             with self.assertRaisesRegex(ValueError, "identity mismatch"):
                 check_resolution(root, json.loads((root / "implementations.lock.json").read_text())["rafter"])
+
+    def test_comparison_source_cannot_change_under_the_same_version(self):
+        for name in LOCKS:
+            with self.subTest(lock=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp); fixture(root)
+                lock = root / name
+                lock.write_text(lock.read_text().replace(REGISTRY_SOURCE, "git+https://example.invalid/fork", 1))
+                selected = json.loads((root / "implementations.lock.json").read_text())["rafter"]
+                with self.assertRaisesRegex(ValueError, "comparison dependency identity mismatch"):
+                    check_resolution(root, selected)
+
+    def test_comparison_build_features_are_frozen(self):
+        for name in COMPARISON_MANIFESTS:
+            with self.subTest(manifest=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp); fixture(root)
+                manifest = root / name
+                manifest.write_text(manifest.read_text().replace("default-features = false", "default-features = true", 1))
+                selected = json.loads((root / "implementations.lock.json").read_text())["rafter"]
+                with self.assertRaisesRegex(ValueError, "comparison manifest identity mismatch"):
+                    check_resolution(root, selected)
+
+    def test_duplicate_comparison_package_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); fixture(root)
+            lock = root / "Cargo.lock"
+            lock.write_text(lock.read_text() + '\n[[package]]\nname="raft"\nversion="0.7.0"\n')
+            selected = json.loads((root / "implementations.lock.json").read_text())["rafter"]
+            with self.assertRaisesRegex(ValueError, "comparison dependency identity mismatch"):
+                check_resolution(root, selected)

@@ -32,11 +32,26 @@ normal payload. Completion is recorded after that operation executes on the
 leader: Rafter consumes `Apply`, raft-rs consumes the committed ready entry,
 and OpenRaft returns from `client_write()`. The operation only accounts for
 applied payload bytes, keeping protocol/runtime and scheduler overhead visible.
-The suite requires seven isolated repetitions before publishing a leaderboard.
+The layered report requires at least seven isolated repetitions before
+publishing a leaderboard. The current three-engine default is nine, giving
+each engine every execution position three times. One-run CI checks are
+functional evidence, not a leaderboard.
 
 Multi-write workloads are submission bursts, not continuously replenished
-windows. The report labels them accordingly; a rolling-window workload remains
-separate future evidence.
+windows. Under the current `three-voter-application-drain-v2` contract, every
+burst explicitly requests a commit-propagation heartbeat and waits until all
+three voters have applied its reference operation before the next burst.
+Overall elapsed time and throughput include this drain;
+per-operation latency still stops at leader application. The OpenRaft fence uses
+application notifications rather than a fixed polling delay. The message-pump
+harnesses also propagate the final commit before checking each voter. This
+aligns the application boundary while leaving native scheduling differences
+visible. Historical reports retain their earlier timing contract and cannot be pooled with these results.
+
+Each process report is bound to its named binary. All three reports must agree
+on workload names, proposal count, payload bytes, burst depth, and completion
+contract. An unexpected workload or engine identity fails the run. A
+rolling-window workload remains separate future evidence.
 
 The sources were imported from Rafter; [UPSTREAM.json](../microbench/UPSTREAM.json)
 records their origin. They are maintained in this repo so changing the Rafter
@@ -54,19 +69,72 @@ and compare-and-swap all use the log. Retried commands preserve session and
 sequence identity; duplicate commands return the recorded result, stale
 sequences and changed contents under the same identity are rejected.
 
+### Adapter parity and remaining differences
+
+The default durable suite runs every engine through the same Go load generator
+and framed TCP client protocol, with the same seeded workload distribution,
+payload, concurrency, rate, warmup, measured duration, retry behavior, and
+finite correctness checks. Election and initialization complete before timing.
+Default runs do not enable snapshots or diagnostic instrumentation. The
+default three repetitions form a complete cyclic execution-order rotation.
+
+| Control | Rafter | raft-rs | OpenRaft |
+|---|---|---|---|
+| Voters / processes | 3 / 3 | 3 / 3 | 3 / 3 |
+| Tokio workers per process | 4 | 4 | 4 |
+| Heartbeat interval | 100 ms | 100 ms | 100 ms |
+| Client admission, default capacity 4,096 | 4,032 | 4,032 | 4,032 |
+| Adapter operation deadline | 10 seconds | 10 seconds | 10 seconds |
+| Raft persistence before the relevant durability acknowledgment | Native synced stores | Synced benchmark journal | Synced benchmark journal / flush callback |
+| Successful client completion | Commit + synced shared application journal | Commit + synced shared application journal | Commit + synced shared application journal |
+| Proposal submission batch | At most configured batch size, default 64 | At most configured batch size, default 64 | Native `client_write` admission |
+| Append batch limit | 512 KiB payload budget | 512 KiB protobuf entry budget | Configured entry count, default 64 |
+| Unacknowledged append batches per follower | Configured limit, default 8 | Configured limit, default 8 | Native RPC replication; no equivalent public control |
+| Independent inflight byte limit | Append window × 512 KiB | No separate limit | No equivalent public control |
+| Peer codec | `rafter-codec` | Protobuf / prost | JSON / serde |
+| Election policy | 1-second base + deterministic node/term/campaign jitter, through 2 seconds | Native randomized 1–2 second range | Native randomized 1–2 second range |
+
+Effective tuning limits and integration choices are recorded in each node's
+`adapter_settings`; topology and the persistence/completion contract are also
+retained in the node configuration and status. A `null` value
+means that a corresponding public control does not exist; it never means that
+the engine ran with an equivalent hidden setting. Unsupported options are
+rejected at startup. The client deadline above is separate from the common
+load generator's whole-operation deadline, which includes network attempts and
+retries and is two seconds by default.
+
+The message engines use 20 ms logical ticks; OpenRaft uses wall-clock timers.
+Rafter's jitter includes the upper endpoint, while raft-rs and OpenRaft draw
+below it. Every node now uses the same one-second base rather than a different
+base for each voter. Native election and pre-vote behavior still differs.
+
+Equal payload bytes and a common durability contract do not make encoded
+append sizes, flush grouping, total thread counts, allocation, or native
+scheduling identical. OpenRaft's entry cap and the other engines' byte caps can
+bind differently, especially for larger payloads. Treat durable results as
+service-integration measurements and retain these differences with the result.
+The in-memory suite removes disk and socket costs but still includes each
+library's required runtime and integration work. Neither suite isolates only
+the Raft algorithm.
+
+Keep the default baseline separate from tuned experiments. Declare storage,
+batching, worker, and transport choices before running, name each arm, and
+retain its controls even when it loses. Rafter-only storage or reclamation
+experiments do not establish a three-library performance result.
+
 Rafter uses native file stores. raft-rs and OpenRaft use benchmark journals.
 Storage, batching, codecs, and scheduling differ between integrations. The
 shared application journal records apply index and retry identity, synchronizes
 new files/directories, truncates incomplete trailing records on replay, and
 rejects complete records with invalid checksums.
 
-Rafter's ordered mode executes that journal through the exact pinned
-`rafter_runtime::application::ApplicationWorker`; the harness supplies only
-its store adapter, diagnostics, query fencing, and client-result mapping. The
-build receipt names this public worker, and ordered evidence is refused when
-the receipt does not. Retained credits and ready-only batch limits therefore
-exercise the same public mechanism as Rafter's independent package consumer,
-not a benchmark-only durability thread.
+The optional ordered mode for Rafter and raft-rs executes that journal through
+the bounded worker owned by this repository (`bench-common/ApplicationWorker`).
+The build receipt identifies that worker, and ordered evidence requires the
+matching identity. Queue credits cover queued, executing, and completed work
+until consumption. This is a benchmark integration choice; it is not evidence
+for an upstream runtime application worker. OpenRaft uses its own state-machine
+callbacks with the same durable application journal.
 
 The OpenRaft baseline synchronizes each log append before invoking OpenRaft's
 flush callback. The separately named async control stages appended entries so
@@ -77,7 +145,13 @@ a durability fence. Both controls keep identical application durability and
 client-completion contracts; reports never combine their aggregates or choose
 between them implicitly.
 
-Rafter's optional durable-completion-priority experiment does not relax its
+**Historical pipeline evidence:** the selected split runtime uses synchronous
+durable stepping. The prior speculative-proposal and completion-priority API
+is unavailable, so the `capacity` and `pipeline-thresholds` commands cannot run
+against these pins. The following describes retained historical reports, not
+current optimization claims.
+
+Rafter's former optional durable-completion-priority experiment did not relax its
 one-operation persistence ownership. It may reorder only same-term leader
 `AppendEntriesResponse` inputs ahead of newly collected proposal batches that
 exceed the configured speculative limit and at most one client batch of ready,
@@ -158,7 +232,7 @@ Raft storage bound. Dynamic membership and TLS are not exercised.
 
 Both suites record the resolved Rafter commit, lockfile, binary hashes, workload,
 compiler, host, and raw results. Repetitions use a deterministic cyclic engine
-rotation. The fixed-machine capacity and speculative-threshold commands set the
+rotation. The historical fixed-machine capacity and speculative-threshold commands set the
 repetition count equal to their arm count, so every arm occupies every execution
 position once at each rate. Current paired suites expand that declaration into
 an exact pre-timing execution plan containing every case name, arm position,
@@ -212,7 +286,7 @@ Linux hosts do not expose them. Passing this idle check does not qualify
 pressure during the benchmark; the per-case samples remain the authority for
 the measured interval.
 
-The `capacity` command captures this profile after both exact same-SHA Rafter
+The historical `capacity` command captured this profile after both exact same-SHA Rafter
 arms and the controls are built, immediately before timing. It binds the sealed
 profile digest and selected data root into the suite manifest and refuses to
 run any timed case unless the profile passes. There is no record-only override
@@ -222,9 +296,8 @@ suite. Replayed per-case measured-load context and loss accounting remain
 authoritative during the curve.
 
 The `reclamation-load` command applies the same fixed-machine gate to an internal
-same-SHA Rafter comparison. All arms use WAL, pipeline mode, peer cap 32,
-speculative threshold 1, inflight append bound 8, and completion-priority
-scheduling. Only snapshot/checkpoint interval changes: the control disables
+same-SHA Rafter comparison. All current arms use WAL, synchronous durable stepping, ordered application,
+message transport, peer cap 32, and inflight append bound 8. Only snapshot/checkpoint interval changes: the control disables
 snapshots and the candidates use 10,000 and 100,000 applied entries. Three
 repetitions form one complete position-balanced block at 3,000 writes/s and
 saturation. Those intervals govern maintenance frequency; they are not claims
@@ -258,12 +331,15 @@ database files. Measurement-window compaction counts and duration histograms
 are subtracted from pre/post node-status watermarks; reported maxima are log2
 upper bounds rather than warmup-contaminated exact timings. Final process
 restart timing is monotonic same-host controller time.
-Application-journal reclamation remains unmeasured and no bound is inferred
-from managed Raft cleanup.
+Application-journal bytes are accounted separately; a managed-Raft byte
+reduction alone does not establish an application-journal storage bound.
 
-Keep default pins checked in. A requested Rafter ref is resolved once and written
-as an exact commit into both manifests, then Cargo updates their locks while
-retaining existing compatible dependencies. Builds use `--locked`. The selected
+Keep default pins checked in. The five split repositories must resolve to one
+coherent graph in both workspaces. A requested component JSON preserves every
+component selection; selecting a kernel ref alone changes only the kernel and
+must still resolve against the other pins. Exact commits are written into both
+manifests, then Cargo updates their locks while retaining existing compatible
+dependencies. Builds use `--locked`. The selected
 locks are uploaded, including any transitive dependency changes the ref requires.
 Re-run the controls on the same hardware when testing a new Rafter revision.
 Process samples retain host CPU, cgroup throttling, load average, and Linux

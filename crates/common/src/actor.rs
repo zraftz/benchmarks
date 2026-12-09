@@ -4,7 +4,7 @@ use crate::{
     diagnostics::Diagnostics,
     model::{ApplicationSnapshot, Applied, Command, DurableModel},
     net::{outbound::Outbound, Handler},
-    Config, Reply, Request, CONTRACT,
+    Config, Reply, Request, CLIENT_TIMEOUT_MS, CONTRACT,
 };
 use anyhow::{bail, Result};
 use async_trait::async_trait;
@@ -160,7 +160,7 @@ impl Handler for Actor {
             Err(mpsc::TrySendError::Full(_)) => return Reply::status("overloaded"),
             Err(_) => return Reply::error("actor stopped"),
         }
-        match tokio::time::timeout(Duration::from_secs(10), rx).await {
+        match tokio::time::timeout(Duration::from_millis(CLIENT_TIMEOUT_MS), rx).await {
             Ok(Ok(r)) => r,
             _ => Reply::status("unknown"),
         }
@@ -180,11 +180,7 @@ impl Actor {
         mut model: DurableModel,
         recovered: Vec<Effect>,
     ) -> Self {
-        let client_limit = config
-            .capacity
-            .saturating_sub((config.capacity / 4).clamp(1, 64))
-            .max(1);
-        let client_slots = Arc::new(tokio::sync::Semaphore::new(client_limit));
+        let client_slots = Arc::new(tokio::sync::Semaphore::new(config.client_capacity()));
         let diagnostics = Diagnostics::new(config.diagnostics);
         for metric in DIAGNOSTIC_METRICS {
             diagnostics.declare(metric);
@@ -635,6 +631,7 @@ impl<E: Engine> State<E> {
                 let info = serde_json::json!({"implementation":self.name,"node_id":self.config.id,
                     "leader":self.engine.is_leader(),"contract":CONTRACT,"application_dispatched_index":self.dispatched,"ordered_apply":self.config.ordered_apply,
                     "engine":self.engine.stats(),"pending":self.pending_count,
+                    "adapter_settings":self.config.adapter_settings(self.name),
                     "diagnostics":self.diagnostics.status_snapshot(),"peer_batches":self.peer_batches,"peer_events":self.peer_events,
                     "peer_batch_sizes":self.peer_batch_sizes,
                     "peer_message_stream":self.config.peer_message_stream,

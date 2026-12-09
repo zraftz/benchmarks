@@ -14,10 +14,11 @@ use std::time::Instant;
 
 use bench_compare::{
     payload_of_size, report_json, selected_rafter_revision, FailoverShapeMetrics, ReadShapeMetrics,
-    ReferenceApplication, ShapeMetrics, WorkloadMetrics, FAILOVER_QUEUED_PROPOSALS,
-    FAILOVER_ROUNDS, LARGE_PAYLOAD_BYTES, LARGE_PAYLOAD_PIPELINE_DEPTH, LARGE_PAYLOAD_PROPOSALS,
-    LEASE_READ_REQUESTS, PAYLOAD_BYTES, PIPELINED_PROPOSALS, PIPELINE_DEPTH, READ_BATCH_DEPTH,
-    READ_BATCH_REQUESTS, READ_LOAD_PROPOSALS, READ_LOAD_WRITE_BATCH_DEPTH, SERIAL_PROPOSALS,
+    ReferenceApplication, ShapeMetrics, WorkloadMetrics, APPEND_BATCH_BYTES,
+    FAILOVER_QUEUED_PROPOSALS, FAILOVER_ROUNDS, LARGE_PAYLOAD_BYTES, LARGE_PAYLOAD_PIPELINE_DEPTH,
+    LARGE_PAYLOAD_PROPOSALS, LEASE_READ_REQUESTS, MAX_INFLIGHT_APPENDS, PAYLOAD_BYTES,
+    PIPELINED_PROPOSALS, PIPELINE_DEPTH, READ_BATCH_DEPTH, READ_BATCH_REQUESTS,
+    READ_LOAD_PROPOSALS, READ_LOAD_WRITE_BATCH_DEPTH, SERIAL_PROPOSALS,
 };
 use rafter::{
     Input as RaftInput, LogIndex, Message as RaftMessage, NodeConfig, NodeId, Output as RaftOutput,
@@ -61,6 +62,19 @@ fn main() {
             &workloads,
         )
     );
+}
+
+#[cfg(test)]
+mod comparison_tests {
+    use super::*;
+
+    #[test]
+    fn serial_and_partial_bursts_apply_to_every_voter() {
+        for window in [1, 4] {
+            let result = proposal_workload("test", 7, PAYLOAD_BYTES, window);
+            assert_eq!(result.latencies.len(), 7);
+        }
+    }
 }
 
 /// Drives `total` proposals through an elected leader in submission bursts of
@@ -113,11 +127,25 @@ fn proposal_workload(
             &mut |_, _| {},
             &mut shape,
         );
+        // Quiescence alone need not publish the new commit index to followers.
+        // Each harness explicitly triggers one heartbeat after its burst, then
+        // drains application on all voters before admitting the next burst.
+        let flush = cluster.step_leader(RaftInput::Tick);
+        shape.leader_broadcast_rounds += leader_broadcast_rounds(&flush, cluster.leader_id);
+        cluster.pump(flush, &mut |_| {}, &mut |_, _| {}, &mut shape);
+        for application in cluster.applications.values() {
+            application.assert_applied_bytes((total - remaining) * payload_bytes);
+        }
     }
     let elapsed = started.elapsed();
     assert!(
         submitted_at.is_empty(),
         "every proposal commits and applies at the leader"
+    );
+    assert_eq!(
+        latencies.len(),
+        total,
+        "one leader-side latency per proposal"
     );
 
     WorkloadMetrics {
@@ -711,6 +739,9 @@ fn open_node(
     let peers: Vec<NodeId> = ids.iter().copied().filter(|peer| *peer != id).collect();
     let config = NodeConfig::new(id, peers, election_timeout_ticks)
         .expect("bench config is valid")
+        .with_max_append_entries_bytes(APPEND_BATCH_BYTES)
+        .with_max_inflight_appends(MAX_INFLIGHT_APPENDS)
+        .with_max_inflight_bytes(APPEND_BATCH_BYTES * MAX_INFLIGHT_APPENDS)
         .with_election_jitter_ticks(0)
         .with_lease_reads(lease_reads);
     DurableRaftNode::new(config, InMemoryRaftHardStateStore::new()).expect("node hydrates")

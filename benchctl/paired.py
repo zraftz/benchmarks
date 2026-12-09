@@ -146,6 +146,9 @@ def prepare_builds_and_smokes(
             and (args.prior_mode == "pipeline") == (args.candidate_mode == "pipeline")
         )
         if not identical_build:
+            # Kernel-only refs inherit the checked-in split component selection,
+            # never the other arm's component manifest selected above.
+            restore_rafter_selection(original)
             select_rafter(args.candidate)
             build(
                 args.candidate_hard_state,
@@ -165,7 +168,7 @@ def prepare_builds_and_smokes(
                     if args.candidate_mode in ("messages", "pipeline")
                     else []
                 )
-                engines = "rafter,raft-rs"
+                engines = ("rafter", "raft-rs")
                 if args.candidate_mode == "pipeline":
                     flags.extend([
                         "--pipelined-durability",
@@ -178,32 +181,36 @@ def prepare_builds_and_smokes(
                         flags.append("--combine-peer-proposals")
                     if args.candidate_durable_completion_priority:
                         flags.append("--durable-completion-priority")
-                    engines = "rafter"
+                    engines = ("rafter",)
                 if scenario == "snapshot-catchup":
                     flags.extend(["--snapshot-interval-entries", "8"])
-                    engines = "rafter"
-                subprocess.run(
-                    [
-                        sys.executable,
-                        str(ROOT / "raft-bench"),
-                        "run",
-                        "--smoke",
-                        "--implementations",
-                        engines,
-                        "--ordered-apply",
-                        "--peer-batch-size",
-                        "32",
-                        "--scenario",
-                        scenario,
-                        *flags,
-                        "--output",
-                        str(output / f"worker-smoke-{scenario}"),
-                        "--data-root",
-                        str(data / "smoke"),
-                    ],
-                    cwd=ROOT,
-                    check=True,
-                )
+                    engines = ("rafter",)
+                for engine in engines:
+                    # Only Rafter exposes adapter-level peer group commit.
+                    # Exercise raft-rs with its supported one-message control.
+                    suffix = "" if engine == "rafter" else f"-{engine}"
+                    subprocess.run(
+                        [
+                            sys.executable,
+                            str(ROOT / "raft-bench"),
+                            "run",
+                            "--smoke",
+                            "--implementations",
+                            engine,
+                            "--ordered-apply",
+                            "--peer-batch-size",
+                            "32" if engine == "rafter" else "1",
+                            "--scenario",
+                            scenario,
+                            *flags,
+                            "--output",
+                            str(output / f"worker-smoke-{scenario}{suffix}"),
+                            "--data-root",
+                            str(data / "smoke" / engine),
+                        ],
+                        cwd=ROOT,
+                        check=True,
+                    )
         return prior, candidate
     finally:
         restore_rafter_selection(original)
@@ -217,8 +224,8 @@ def main() -> None:
         "--benchmark-sha",
         help="exact clean benchmark repository revision required by fixed-machine runs",
     )
-    parser.add_argument("--prior-hard-state", choices=("replace", "journal", "wal"), default="journal")
-    parser.add_argument("--candidate-hard-state", choices=("replace", "journal", "wal"), default="journal")
+    parser.add_argument("--prior-hard-state", choices=("replace", "wal"), default="replace")
+    parser.add_argument("--candidate-hard-state", choices=("replace", "wal"), default="replace")
     parser.add_argument("--peer-batch-sizes", default="8,16,32,64")
     parser.add_argument("--network-delays-ms", default="0", help="explicit Linux loopback netem delays; 0 leaves networking unchanged")
     parser.add_argument("--prior-mode", choices=MODES, default="inline")
@@ -250,6 +257,13 @@ def main() -> None:
         help="after builds, require a fresh passing idle/storage profile before timing",
     )
     args = parser.parse_args()
+    if "pipeline" in (args.prior_mode, args.candidate_mode):
+        raise ValueError(
+            "the split Rafter runtime uses synchronous durable stepping; "
+            "choose inline, worker, or messages mode. Pipeline evidence is historical."
+        )
+    if args.prior_max_speculative_proposals != 1 or args.candidate_max_speculative_proposals != "1":
+        raise ValueError("speculative proposal controls are unavailable in the split Rafter runtime")
     if args.qualify_machine and not args.benchmark_sha:
         raise ValueError("--qualify-machine requires --benchmark-sha")
     benchmark_repository = (

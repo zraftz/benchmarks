@@ -8,7 +8,7 @@ import subprocess
 import uuid
 
 from .evidence import ROOT, capture, digest, host_info, seal, source_digest, write_json
-from .micro_report import render, summarize
+from .micro_report import COMPARISON_CONTRACT, render, summarize, validate_reports
 from .selection import check_resolution
 
 MODES = {
@@ -29,10 +29,15 @@ def run_microbench(mode: str, runs: int, output: Path | None = None) -> Path:
     check_resolution(ROOT, pins["rafter"])
     manifest = ROOT / "microbench/Cargo.toml"
     binaries = MODES[mode]
-    provenance = {"schema": 1, "kind": "in-memory", "rafter": pins["rafter"],
+    provenance = {"schema": 2, "kind": "in-memory", "rafter": pins["rafter"],
+                  "implementation_pins": pins,
+                  "comparison_contract": COMPARISON_CONTRACT,
                   "mode": mode, "runs": runs, "source_digest": source_digest(),
                   "upstream": json.loads((ROOT / "microbench/UPSTREAM.json").read_text()),
-                  "host": host_info(directory), "compiler": capture(["rustc", "-Vv"])}
+                  "host": host_info(directory), "compiler": capture(["rustc", "-Vv"]),
+                  "build_environment": {key: os.environ.get(key) for key in (
+                      "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER", "CC", "CFLAGS",
+                      "CARGO_TARGET_DIR")}}
     raw = []
     try:
         command = ["cargo", "build", "--release", "--locked", "--manifest-path", str(manifest)]
@@ -71,6 +76,7 @@ def run_microbench(mode: str, runs: int, output: Path | None = None) -> Path:
                     subprocess.run([str(staged / binary)], cwd=ROOT, env=env, stdout=out,
                                    stderr=log, check=True, timeout=600)
                 reports.append(json.loads((directory / f"{name}.json").read_text()))
+            validate_reports(reports, order, mode=mode, require_contract=True, pins=pins)
             raw.append({"run": repeat + 1, "execution_order": list(order), "results": reports})
         summary = {"schema": 1, "kind": "in-memory", "rafter": pins["rafter"],
                    "aggregation": "median of isolated process runs", "results": summarize(raw), "runs": raw}

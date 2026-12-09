@@ -135,6 +135,29 @@ def reclamation_load_command(options) -> list[str]:
     ]
 
 
+def validate_adapter_options(implementations: list[str], options) -> None:
+    """Reject knobs without an equivalent implementation before creating evidence."""
+    if options.pipelined_durability:
+        raise ValueError("the split Rafter runtime uses synchronous durable stepping; "
+                         "--pipelined-durability is unavailable")
+    if options.max_speculative_proposals != 1:
+        raise ValueError("--max-speculative-proposals requires the unavailable pipelined runtime")
+    if options.peer_batch_size > 1 and implementations != ["rafter"]:
+        raise ValueError("--peer-batch-size > 1 requires --implementations rafter")
+    if "openraft" in implementations:
+        if options.ordered_apply:
+            raise ValueError("--ordered-apply is supported by the Rafter and raft-rs adapters; "
+                             "OpenRaft owns its application scheduling")
+        if options.max_inflight_appends != 8:
+            raise ValueError("OpenRaft has no equivalent --max-inflight-appends control; "
+                             "select the message engines explicitly")
+    if implementations != ["rafter"]:
+        if options.application_checkpoint_bytes != DEFAULT_APPLICATION_CHECKPOINT_BYTES:
+            raise ValueError("--application-checkpoint-bytes requires --implementations rafter")
+        if options.wal_reclamation_bytes != DEFAULT_WAL_RECLAMATION_BYTES:
+            raise ValueError("--wal-reclamation-bytes requires --implementations rafter")
+
+
 def run(options) -> None:
     from .runner import run_case
     from .report import render
@@ -143,6 +166,7 @@ def run(options) -> None:
     implementations = options.implementations.split(",")
     if not implementations or len(set(implementations)) != len(implementations) or any(i not in IMPLEMENTATIONS for i in implementations):
         raise ValueError("implementations must be distinct members of rafter,raft-rs,openraft")
+    validate_adapter_options(implementations, options)
     if options.pipelined_durability:
         if implementations != ["rafter"]:
             raise ValueError("pipelined durability requires --implementations rafter")
@@ -316,7 +340,7 @@ def main() -> None:
     p.add_argument("ref")
     p = sub.add_parser("microbench", help="run the in-memory benchmark suite")
     p.add_argument("--mode", choices=("full", "rafter-only"), default="full")
-    p.add_argument("--runs", type=int, default=7)
+    p.add_argument("--runs", type=int, default=9)
     p.add_argument("--rafter-ref", help="select a Rafter branch, tag, or commit before building")
     p.add_argument("--output", type=Path)
     p = sub.add_parser("run")
@@ -325,7 +349,7 @@ def main() -> None:
     p.add_argument("--smoke", action="store_true")
     p.add_argument("--duration", type=float, default=60)
     p.add_argument("--warmup", type=float, default=10)
-    p.add_argument("--runs", type=int, default=5)
+    p.add_argument("--runs", type=int, default=3)
     p.add_argument("--concurrency", type=int, default=64)
     p.add_argument("--payload", type=int, default=512)
     p.add_argument("--keyspace", type=int, default=10000)
@@ -340,7 +364,7 @@ def main() -> None:
     p.add_argument("--max-speculative-proposals", type=int, default=1,
                    help="Rafter pipeline only; largest ready proposal batch eligible for speculative replication")
     p.add_argument("--max-inflight-appends", type=int, default=8,
-                   help="Rafter only; bounded unacknowledged append batches per follower")
+                   help="Rafter and raft-rs; bounded unacknowledged append batches per follower")
     p.add_argument("--combine-peer-proposals", action="store_true",
                    help="Rafter pipeline only; combine safe peer acknowledgments with already-ready proposals")
     p.add_argument("--durable-completion-priority", action="store_true",
@@ -403,10 +427,10 @@ def main() -> None:
                 raise RuntimeError(
                     "fixed-machine idle objective did not pass; evidence was retained"
                 )
-        elif args.command == "capacity":
-            subprocess.run(capacity_command(args), cwd=ROOT, check=True)
-        elif args.command == "pipeline-thresholds":
-            subprocess.run(pipeline_threshold_command(args), cwd=ROOT, check=True)
+        elif args.command in ("capacity", "pipeline-thresholds"):
+            raise ValueError(f"{args.command} is a historical pipelined-runtime experiment; "
+                             "the split Rafter runtime uses synchronous durable stepping. "
+                             "Use 'raft-bench build' and 'raft-bench run' for current comparisons.")
         elif args.command == "reclamation-load":
             subprocess.run(reclamation_load_command(args), cwd=ROOT, check=True)
         elif args.command == "select-rafter":

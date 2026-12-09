@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from benchctl.comparisons import NotComparable, compare
+from benchctl.comparisons import COMPARABLE_FIELDS, NotComparable, compare
 
 
 def result(value=100.0):
@@ -42,3 +42,22 @@ class ComparisonTests(unittest.TestCase):
         for value in (float("nan"), -1, None, 0):
             with self.subTest(value=value), self.assertRaises(NotComparable):
                 compare(result(), result(value), "throughput_ops_s", higher_is_better=True)
+
+    def test_matching_missing_boundaries_are_not_comparable(self):
+        for field in COMPARABLE_FIELDS:
+            for value in (None, "", {}):
+                left, right = result(), result()
+                left[field] = right[field] = value
+                with self.subTest(field=field, value=value), self.assertRaises(NotComparable):
+                    compare(left, right, "throughput_ops_s", higher_is_better=True)
+            left, right = result(), result()
+            del left[field]
+            del right[field]
+            with self.subTest(field=field), self.assertRaises(NotComparable):
+                compare(left, right, "throughput_ops_s", higher_is_better=True)
+
+    def test_metric_must_have_a_declared_definition(self):
+        left, right = result(), result()
+        left["metric_definitions"] = right["metric_definitions"] = {"different_metric": "other"}
+        with self.assertRaises(NotComparable):
+            compare(left, right, "throughput_ops_s", higher_is_better=True)

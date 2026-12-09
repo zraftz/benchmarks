@@ -20,6 +20,59 @@ Compare Rafter, raft-rs, and OpenRaft with two suites:
 | **In memory** | Serial, pipelined, and large-payload replication in one process | HTML comparison, JSON, raw repetitions |
 | **Durable service** | Three processes over TCP, synced storage, client load, and restart checks | HTML comparison, measurements, logs, checksums |
 
+## Fair comparisons
+
+The default comparison runs **all three engines with the same workload and
+success contract**. In memory, every replica executes the same reference
+application operation. Each submission burst requests commit propagation and
+drains application work on all three voters before the next burst; per-operation latency still ends at leader
+application. In the durable suite, success requires both Raft commitment and a
+synced application journal, using the same client protocol, load generator,
+retry identities, payload, concurrency, warmup, and recovery checks.
+
+Shared durable defaults are three voters, four Tokio workers per process, a
+100 ms heartbeat, a 1–2 second election range, a 4,032-operation client
+admission budget, and a 10-second adapter deadline. Rafter and raft-rs both
+honor the configured append window
+(eight by default) and use a 512 KiB append byte budget. OpenRaft exposes an
+entry-count cap instead; its unavailable byte/window controls are recorded as
+`null`, never presented as equivalent settings. Every node reports its actual
+`adapter_settings` in the retained status evidence.
+
+These are comparisons of the libraries **and their integrations**. Native
+storage, codecs, election policies, and scheduling still differ. See the
+[adapter matrix and limitations](docs/methodology.md#adapter-parity-and-remaining-differences)
+before interpreting a lead. Unsupported options fail instead of being silently
+ignored. Reports reject mismatched workload/completion definitions, and current
+in-memory evidence has a versioned contract so it cannot be pooled with the
+older burst timing.
+
+Use complete engine rotations: nine repetitions for the three-engine in-memory
+suite and three (or a multiple of three) for the durable baseline. Short smoke
+runs qualify behavior, not a performance ranking. Keep the competing versions
+and workload fixed while testing a Rafter change, and rerun every engine on the
+same host.
+
+## Current zraftz stack
+
+Both Cargo workspaces use exact Git revisions from the split `zraftz`
+repositories. The checked-in component graph matches
+[Rafter Qualification's component manifest at `9c2f9800f512`](https://github.com/zraftz/rafter-qualification/blob/9c2f9800f5124fef5ec9145c2518e4c6d8cb7d42/components.json):
+
+| Component | Pinned revision |
+|---|---|
+| `zraftz/rafter` | `e6aa7588d1c25` |
+| `zraftz/rafter-runtime` | `21c1e85e47a8` |
+| `zraftz/rafter-app` | `8025da8dddef` |
+| `zraftz/rafter-transport` | `242441e4caf3` |
+| `zraftz/rafter-multiraft` | `0d2e576f790c` |
+
+Full hashes and the comparison pins (`raft` 0.7.0 and `openraft` 0.9.24) live in
+[`implementations.lock.json`](implementations.lock.json). Newer component heads
+must form one compatible graph before replacing these pins. A moved repository
+or an updated library does not relabel historical measurements. Original import
+URLs in `microbench/UPSTREAM.json` and archived reports remain provenance.
+
 ## Run on GitHub
 
 Open **Actions → Baseline benchmark → Run workflow**. Leave `rafter_ref`
@@ -47,6 +100,8 @@ gh workflow run baseline.yml --repo zraftz/benchmarks \
   -f suite=reclamation
 ```
 
+For `reclamation`, `rafter_ref` must be blank or an exact kernel SHA; a full
+component manifest is supported by the ordinary and paired comparison paths.
 This hosted path deliberately does not claim the fixed-machine qualification.
 Its per-case pressure receipts remain visible, and performance is observational
 unless the recorded host evidence is suitable. Use `./raft-bench
@@ -102,34 +157,8 @@ pass; unavailable hardware-throttle counters remain explicit but optional.
 `--record-only` retains an incomplete or stressed-host observation without
 relabeling it as qualified.
 
-For the predeclared useful-capacity curve, use the exact 40-character Rafter
-commit. This command builds both same-code Rafter controls first, then captures
-and seals a fresh idle/storage profile on the selected volume. Timing does not
-start unless that profile passes. The suite binds the profile seal and runs
-FIFO Rafter, completion-priority Rafter, and both OpenRaft storage controls at
-zero added loopback delay:
-
 ```sh
-./raft-bench capacity \
-  --rafter-sha <exact-40-character-sha> \
-  --benchmark-sha <exact-benchmark-commit> \
-  --data-root /path/to/benchmark-disk \
-  --output results/capacity-<sha>
-```
-
-The default rates are `1000,2000,3000,4000,6000,8000,10000,12000`; only
-1,000/s gets the separate diagnostic pass. Four timing repetitions use a full
-cyclic arm rotation, so each of the four implementations occupies every
-execution position once at each rate. The suite records the exact case sequence,
-arm position, seed, rate, mode, and workload options before timing; report
-generation replays every case against that plan. The default is 132 cases and
-154 declared warmup/measurement minutes; builds, finite qualification histories,
-recovery checks, and process overhead are outside that estimate. A failed
-machine profile is retained with the aborted suite and cannot be overridden by
-this command. Use a new output directory after correcting the host condition.
-
-```sh
-./raft-bench microbench --runs 7
+./raft-bench microbench --runs 9
 
 ./raft-bench build
 ./raft-bench run --rates 0,100,1000 --runs 3 --data-root /path/to/benchmark-disk
@@ -239,7 +268,8 @@ run can publish a predeclared headline without choosing after seeing results.
 
 The archived pipeline and journal results describe the original source and
 builds. The current split stack measures synchronous durable stepping with
-replace or WAL hard state. Run `scripts/storage-checks EVIDENCE_DIRECTORY` to
+replace or WAL hard state; archived pipeline results are not evidence for those
+new builds. Run `scripts/storage-checks EVIDENCE_DIRECTORY` to
 check publication, reopen, and fixed-suffix WAL reclamation on the current pins.
 
 ## Compare changes
@@ -272,8 +302,7 @@ replication-ack queue delay, proposal-batch distribution, and owner-observed ful
 time. Per-process samples retain host CPU, cgroup throttling, load, and Linux pressure counters when
 available. Each new case derives and seals a measured-load summary from those raw samples;
 verification replays both its sampling coverage and counter deltas. The layered report surfaces the
-worst observed host signals without using them to remove, accept, or rank a result. Paired CI can sweep
-speculative limits and restrict timing and diagnostic rates independently.
+worst observed host signals without using them to remove, accept, or rank a result. Paired CI can restrict timing and diagnostic rates independently.
 It can also retain synchronous and asynchronous OpenRaft storage controls as
 separately named arms.
 
@@ -283,46 +312,20 @@ bucket-constrained maxima, and published summaries. The capacity table shows
 dispatch p99 separately from worker-start and execution latency, so delayed load
 generation is not guessed from unsent requests.
 
-`--durable-completion-priority` is an opt-in measurement candidate, not the
-default. Its receipt records prioritized peer batches and client completions
-released before a later Raft persistence wait. Current receipts also count the
-ready execute inputs bypassed by the zero-wait lookahead; they do not count
-reads, status requests, wake boundaries, or unsafe Raft input because the scan
-stops and restores the original order there. The scan retains at most one
-configured client batch and does not delay proposal batches that remain within
-the configured speculative limit. The paired runner requires current selected
-variants to exercise that lookahead somewhere in the suite, while legacy
-schema-1 receipts remain replayable and low-load cases may report no opportunity.
+### Historical pipeline experiments
 
-For an offered-load envelope, set `paired_rates` to a fixed curve such as
-`1000,2000,3000,4000,6000,8000,10000,12000`, keep one Rafter batch cap and
-speculative threshold, restrict diagnostics to one selected rate, and set
-`network_delays_ms=0` when the first curve should isolate no-delay capacity. The
-layered report declares useful capacity only when every repetition achieves at
-least 99% of offered load, p99 is at most 20 ms, p99.9 is at most 50 ms, and
-errors, unknown outcomes, and unsent requests are all zero. The detailed table
-retains every tested point and client-start waiting time.
+The current split runtime uses synchronous durable stepping. The old
+`capacity`, `pipeline-thresholds`, speculative-proposal, combined-ACK/proposal,
+and completion-priority experiments depended on the retired pipeline API.
+They are not supported by the selected stack. Their report readers remain so
+archived evidence can be inspected with its original identities and semantics.
+The current WAL snapshot/reclamation suite uses the supported `messages` mode.
 
-On a fixed machine, run the speculative-limit experiment without editing the
-suite or choosing thresholds after measurement:
-
-```sh
-./raft-bench pipeline-thresholds \
-  --rafter-sha <exact-40-character-sha> \
-  --benchmark-sha <exact-benchmark-commit> \
-  --data-root /path/to/benchmark-disk \
-  --output results/pipeline-thresholds-<sha>
-```
-
-This holds the exact Rafter source, WAL, peer batch cap, append window,
-completion-priority policy, topology, and network delay constant while testing
-limits `1/2/4/8` at saturation and 1,000 writes/s. The prior arm is the same
-exact SHA at limit 1, and diagnostics retain proposal geometry and pipeline
-activity for every threshold. Six timing repetitions use a full cyclic arm
-rotation, so each of the six implementations occupies every execution position
-once at each rate. The default is 84 cases and 98 declared warmup/measurement
-minutes, excluding qualification and process overhead. Machine qualification
-runs before timing.
+For a current offered-load comparison, run the three-engine durable suite with
+an explicit rate curve, for example `--rates 100,1000,3000,6000,0 --runs 3`.
+Keep diagnostic runs separate with `--diagnostics`. Choose settings before
+measuring, and inspect errors, unknown outcomes, unsent requests, and tail
+latencies alongside throughput.
 
 ## Development
 

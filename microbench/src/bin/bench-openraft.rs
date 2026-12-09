@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bench_compare::{
-    payload_of_size, report_json, ReferenceApplication, WorkloadMetrics, LARGE_PAYLOAD_BYTES,
-    LARGE_PAYLOAD_PIPELINE_DEPTH, LARGE_PAYLOAD_PROPOSALS, PAYLOAD_BYTES, PIPELINED_PROPOSALS,
-    PIPELINE_DEPTH, SERIAL_PROPOSALS,
+    append_entries_per_rpc, payload_of_size, report_json, ReferenceApplication, WorkloadMetrics,
+    LARGE_PAYLOAD_BYTES, LARGE_PAYLOAD_PIPELINE_DEPTH, LARGE_PAYLOAD_PROPOSALS, PAYLOAD_BYTES,
+    PIPELINED_PROPOSALS, PIPELINE_DEPTH, SERIAL_PROPOSALS,
 };
 use openraft::error::{InstallSnapshotError, RPCError, RaftError, RemoteError};
 use openraft::network::RPCOption;
@@ -77,6 +77,19 @@ fn main() {
     println!("{report}");
 }
 
+#[cfg(test)]
+mod comparison_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn serial_and_partial_bursts_apply_to_every_voter() {
+        for window in [1, 4] {
+            let result = proposal_workload("test", 7, PAYLOAD_BYTES, window).await;
+            assert_eq!(result.latencies.len(), 7);
+        }
+    }
+}
+
 /// Drives `total` proposals through the elected leader in submission bursts
 /// of at most `window` concurrent `client_write` calls, waiting for every
 /// write in a burst to be acknowledged before submitting the next burst.
@@ -86,27 +99,31 @@ async fn proposal_workload(
     payload_bytes: usize,
     window: usize,
 ) -> WorkloadMetrics {
-    let cluster = Cluster::start().await;
+    let cluster = Cluster::start(payload_bytes).await;
     let leader = cluster.leader();
 
     // Warmup barrier: the election's blank + membership entries are applied
     // before the clock starts, matching the other harnesses, which finish
     // their elections synchronously before timing.
-    leader
+    let warmup = leader
         .client_write(Vec::new())
         .await
         .expect("warmup write commits");
+    cluster.drain(warmup.log_id.index, 0).await;
 
     let mut latencies = Vec::with_capacity(total);
     let started = Instant::now();
     if window == 1 {
-        for _ in 0..total {
+        for submitted_count in 1..=total {
             let submitted = Instant::now();
-            leader
+            let response = leader
                 .client_write(payload_of_size(payload_bytes))
                 .await
                 .expect("client_write commits");
             latencies.push(submitted.elapsed());
+            cluster
+                .drain(response.log_id.index, submitted_count * payload_bytes)
+                .await;
         }
     } else {
         let mut remaining = total;
@@ -121,18 +138,30 @@ async fn proposal_workload(
             for _ in 0..batch {
                 let raft = leader.clone();
                 joins.spawn(async move {
-                    raft.client_write(payload_of_size(payload_bytes))
+                    let response = raft
+                        .client_write(payload_of_size(payload_bytes))
                         .await
                         .expect("client_write commits");
-                    submitted.elapsed()
+                    (response.log_id.index, submitted.elapsed())
                 });
             }
+            let mut last_index = 0;
             while let Some(joined) = joins.join_next().await {
-                latencies.push(joined.expect("write task joins"));
+                let (index, latency) = joined.expect("write task joins");
+                last_index = last_index.max(index);
+                latencies.push(latency);
             }
+            cluster
+                .drain(last_index, (total - remaining) * payload_bytes)
+                .await;
         }
     }
     let elapsed = started.elapsed();
+    assert_eq!(
+        latencies.len(),
+        total,
+        "one leader-side latency per proposal"
+    );
     cluster.shutdown().await;
 
     WorkloadMetrics {
@@ -153,13 +182,14 @@ async fn proposal_workload(
 
 struct Cluster {
     rafts: BTreeMap<NodeId, Raft<TypeConfig>>,
+    applications: BTreeMap<NodeId, MemStateMachine>,
 }
 
 impl Cluster {
     /// Three voters with in-memory stores; node 1 is initialized with the
     /// full membership and campaigns immediately, so it wins the first
     /// election against its pristine peers.
-    async fn start() -> Self {
+    async fn start(payload_bytes: usize) -> Self {
         let config = Arc::new(
             Config {
                 cluster_name: "bench-compare".to_string(),
@@ -168,6 +198,10 @@ impl Cluster {
                 election_timeout_min: 1_000,
                 election_timeout_max: 2_000,
                 heartbeat_interval: 100,
+                // OpenRaft exposes a count rather than a byte budget. For
+                // these fixed-size payloads, allow a full small burst but only
+                // one large entry, matching the message-engine byte budgets.
+                max_payload_entries: append_entries_per_rpc(payload_bytes),
                 // The other harnesses never snapshot or purge; disable
                 // openraft's automatic snapshot building for parity.
                 snapshot_policy: SnapshotPolicy::Never,
@@ -179,7 +213,9 @@ impl Cluster {
 
         let registry: Registry = Arc::new(Mutex::new(BTreeMap::new()));
         let mut rafts = BTreeMap::new();
+        let mut applications = BTreeMap::new();
         for id in VOTERS {
+            let application = MemStateMachine::default();
             let raft = Raft::new(
                 id,
                 config.clone(),
@@ -187,7 +223,7 @@ impl Cluster {
                     registry: registry.clone(),
                 },
                 MemLogStore::default(),
-                MemStateMachine::default(),
+                application.clone(),
             )
             .await
             .expect("raft node starts");
@@ -196,6 +232,7 @@ impl Cluster {
                 .expect("registry lock")
                 .insert(id, raft.clone());
             rafts.insert(id, raft);
+            applications.insert(id, application);
         }
 
         let members: BTreeMap<NodeId, BasicNode> = VOTERS
@@ -212,11 +249,41 @@ impl Cluster {
             .await
             .expect("node 1 becomes leader");
 
-        Self { rafts }
+        Self {
+            rafts,
+            applications,
+        }
     }
 
     fn leader(&self) -> Raft<TypeConfig> {
         self.rafts[&LEADER].clone()
+    }
+
+    /// Match the synchronous engines' full burst drain. Metrics waits use
+    /// OpenRaft's watch notifications; there is no polling or fixed sleep.
+    /// Leader-side latency is already recorded before entering this fence.
+    async fn drain(&self, index: u64, expected_bytes: usize) {
+        // Every harness explicitly publishes its updated commit index once per
+        // burst, rather than letting a wall-clock heartbeat delay the barrier.
+        self.rafts[&LEADER]
+            .trigger()
+            .heartbeat()
+            .await
+            .expect("commit-propagation heartbeat");
+        for raft in self.rafts.values() {
+            raft.wait(Some(Duration::from_secs(10)))
+                .applied_index_at_least(Some(index), "all voters applied burst")
+                .await
+                .expect("every voter applies the burst");
+        }
+        for application in self.applications.values() {
+            application
+                .inner
+                .lock()
+                .expect("application lock")
+                .application
+                .assert_applied_bytes(expected_bytes);
+        }
     }
 
     async fn shutdown(self) {

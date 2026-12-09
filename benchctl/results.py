@@ -127,12 +127,30 @@ def _workload(manifest: dict, measurement: dict | None) -> dict:
     }
 
 
+def _adapter_settings(case: Path) -> tuple[dict | None, list[str]]:
+    path = case / "before.json"
+    if not path.exists():
+        return None, []
+    statuses = _read(path)
+    if not isinstance(statuses, dict):
+        return None, ["invalid adapter settings observation"]
+    values = [status.get("info", {}).get("adapter_settings") for status in statuses.values()]
+    if all(value is None for value in values):
+        return None, []  # Historical artifacts predate effective-settings receipts.
+    if (len(values) != 3 or any(not isinstance(value, dict) for value in values)
+            or any(value != values[0] for value in values[1:])):
+        return None, ["effective adapter settings are missing or differ between voters"]
+    return values[0], []
+
+
 def _normalize_case(case: Path, root: Path) -> dict:
     manifest = _read(case / "manifest.json")
     measurement = _read(case / "measurement.json") if (case / "measurement.json").exists() else None
     checked = verify(case)
     options = manifest.get("options", {})
     errors = list(checked.get("errors", []))
+    adapter_settings, settings_errors = _adapter_settings(case)
+    errors.extend(settings_errors)
     if measurement is not None and measurement.get("contract") != CONTRACT:
         errors.append("unsupported service completion boundary")
     qualification = "passed" if checked["status"] == "passed" and not errors else "failed"
@@ -163,13 +181,16 @@ def _normalize_case(case: Path, root: Path) -> dict:
         "engine": _engine(manifest),
         "display_name": _display_name(manifest),
         "configuration": {
+            "effective_adapter_settings": adapter_settings,
             "variant": options.get("variant", manifest["implementation"]),
             "mode": _mode(options) if manifest["implementation"] == "rafter" else "public_api",
             "hard_state": receipt.get("rafter_hard_state_backend") if manifest["implementation"] == "rafter" else "adapter_journal",
             "peer_batch_size": options.get("peer_batch_size", 1),
-            "client_batch_size": options.get("batch_size"),
+            "client_batch_size": (adapter_settings.get("proposal_batch_entries")
+                                  if adapter_settings else options.get("batch_size")),
             "max_speculative_proposals": options.get("max_speculative_proposals", 1),
-            "max_inflight_appends": options.get("max_inflight_appends", 8),
+            "max_inflight_appends": (adapter_settings.get("max_inflight_appends")
+                                     if adapter_settings else options.get("max_inflight_appends", 8)),
             "combine_peer_proposals": bool(options.get("combine_peer_proposals", False)),
             "durable_completion_priority": bool(options.get("durable_completion_priority", False)),
             "openraft_async_flush": bool(options.get("openraft_async_flush", False)),
@@ -538,8 +559,14 @@ def load_microbench(directory: Path) -> dict:
             "layer": "consensus_in_memory",
             "engine": {"name": row["library"], "version": version},
             "display_name": {"rafter": "Rafter", "openraft": "OpenRaft", "raft-rs": "raft-rs"}.get(row["library"], row["library"]),
-            "configuration": {"storage": "memory", "transport": "in_process"},
-            "workload": {key: row[key] for key in ("workload", "proposals", "payload_bytes", "max_in_flight")},
+            "configuration": {"storage": "memory", "transport": "in_process",
+                              "replication_limits": row.get("replication_limits")},
+            "workload": {
+                **{key: row[key] for key in ("workload", "proposals", "payload_bytes", "max_in_flight")},
+                # Version the throughput fence so new all-voter-drained bursts
+                # cannot be ranked against historical leader-only waits.
+                "burst_completion": row.get("comparison_contract", "legacy-unspecified"),
+            },
             "completion_boundary": row["completion"],
             "environment": {
                 "topology": "three voters in one process",

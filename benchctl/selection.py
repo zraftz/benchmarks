@@ -20,6 +20,16 @@ COMPONENT_PACKAGES = {
 MANIFESTS = ("adapters/rafter/Cargo.toml", "crates/common/Cargo.toml", "microbench/Cargo.toml")
 LOCKS = ("Cargo.lock", "microbench/Cargo.lock")
 SELECTION_FILES = (*MANIFESTS, *LOCKS, "implementations.lock.json")
+REGISTRY_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
+COMPARISON_VERSIONS = {"raft": "0.7.0", "openraft": "0.9.24"}
+COMPARISON_MANIFESTS = {
+    "adapters/raft-rs/Cargo.toml": {"raft": {"prost-codec"}},
+    "adapters/openraft/Cargo.toml": {"openraft": {"storage-v2", "serde"}},
+    "microbench/Cargo.toml": {
+        "raft": {"prost-codec"},
+        "openraft": {"storage-v2"},
+    },
+}
 
 
 def capture_rafter_selection(*, root: Path | None = None) -> dict[str, bytes]:
@@ -125,6 +135,18 @@ def check_resolution(root: Path, selection: dict) -> None:
                 pin = packages[package]
                 if (spec.get("git"), spec.get("rev")) != (pin["url"], pin["rev"]):
                     raise ValueError(f"Rafter manifest identity mismatch: {name}: {package}")
+    for name, comparisons in COMPARISON_MANIFESTS.items():
+        manifest = tomllib.loads((root / name).read_text())
+        for package, features in comparisons.items():
+            spec = manifest.get("dependencies", {}).get(package, {})
+            if (
+                not isinstance(spec, dict)
+                or spec.get("version") != f"={COMPARISON_VERSIONS[package]}"
+                or spec.get("default-features") is not False
+                or set(spec.get("features", [])) != features
+                or any(field in spec for field in ("git", "path", "registry", "package"))
+            ):
+                raise ValueError(f"comparison manifest identity mismatch: {name}: {package}")
     for name in LOCKS:
         resolved = tomllib.loads((root / name).read_text())["package"]
         rafter_packages = {p["name"] for p in resolved if p["name"] in packages}
@@ -135,9 +157,15 @@ def check_resolution(root: Path, selection: dict) -> None:
         for package in resolved:
             if package["name"] in packages and package.get("source") != lock_source(packages[package["name"]]):
                 raise ValueError(f"Rafter lock identity mismatch: {name}: {package['name']}")
-        for package, version in (("raft", "0.7.0"), ("openraft", "0.9.24")):
-            if {p["version"] for p in resolved if p["name"] == package} != {version}:
-                raise ValueError(f"comparison dependency changed: {package}")
+        for package, version in COMPARISON_VERSIONS.items():
+            matches = [p for p in resolved if p["name"] == package]
+            if (
+                len(matches) != 1
+                or matches[0]["version"] != version
+                or matches[0].get("source") != REGISTRY_SOURCE
+                or not re.fullmatch(r"[0-9a-f]{64}", matches[0].get("checksum", ""))
+            ):
+                raise ValueError(f"comparison dependency identity mismatch: {name}: {package}")
 
 
 def select_rafter(ref: str) -> dict:

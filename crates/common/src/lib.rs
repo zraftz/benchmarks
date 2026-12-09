@@ -19,6 +19,11 @@ use std::{
 
 pub const FRAME_LIMIT: usize = 8 * 1024 * 1024;
 pub const CONTRACT: &str = "durable-log+durable-application-v1/logged-reads";
+pub const HEARTBEAT_TICKS: u64 = 5;
+pub const ELECTION_TICKS: u64 = 50;
+pub const APPEND_BYTES: usize = 512 * 1024;
+pub const DEFAULT_MAX_INFLIGHT_APPENDS: usize = 8;
+pub const CLIENT_TIMEOUT_MS: u64 = 10_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,7 +83,7 @@ fn max_speculative_proposals() -> usize {
     1
 }
 fn max_inflight_appends() -> usize {
-    8
+    DEFAULT_MAX_INFLIGHT_APPENDS
 }
 fn application_checkpoint_bytes() -> u64 {
     crate::model::DEFAULT_APPLICATION_JOURNAL_CHECKPOINT_BYTES
@@ -87,6 +92,94 @@ fn wal_reclamation_bytes() -> u64 {
     64 * 1024 * 1024
 }
 impl Config {
+    /// Keep the same client admission budget for all adapters. The message
+    /// engines reserve inbox space for replication and application completions.
+    pub fn client_capacity(&self) -> usize {
+        self.capacity
+            .saturating_sub((self.capacity / 4).clamp(1, 64))
+            .max(1)
+    }
+
+    /// Refuse options that would otherwise be silently ignored by an adapter.
+    /// Library-specific controls are not equivalent merely because they share
+    /// the same configuration file.
+    pub fn validate_adapter(&self, implementation: &str) -> Result<()> {
+        if self.max_speculative_proposals != max_speculative_proposals()
+            && !self.pipelined_durability
+        {
+            bail!("max_speculative_proposals requires pipelined durability")
+        }
+        if implementation != "openraft" && self.openraft_async_flush {
+            bail!("async OpenRaft flushing requires the OpenRaft adapter")
+        }
+        if implementation != "rafter"
+            && (self.application_checkpoint_bytes != application_checkpoint_bytes()
+                || self.wal_reclamation_bytes != wal_reclamation_bytes())
+        {
+            bail!("application checkpoint and WAL reclamation byte controls require the Rafter adapter")
+        }
+        if implementation != "rafter"
+            && (self.pipelined_durability
+                || self.combine_peer_proposals
+                || self.durable_completion_priority
+                || self.peer_batch_size != 1
+                || self.snapshot_interval_entries != 0)
+        {
+            bail!(
+                "pipeline scheduling, peer group commit, and snapshots require the Rafter adapter"
+            )
+        }
+        match implementation {
+            "rafter" | "raft-rs" => {}
+            "openraft" => {
+                if self.ordered_apply || self.peer_message_stream {
+                    bail!("OpenRaft uses its native application callbacks and request/reply peer RPCs")
+                }
+                if self.max_inflight_appends != DEFAULT_MAX_INFLIGHT_APPENDS {
+                    bail!("OpenRaft has no equivalent max_inflight_appends control")
+                }
+            }
+            _ => bail!("unknown benchmark adapter: {implementation}"),
+        }
+        Ok(())
+    }
+
+    /// Effective benchmark controls, retained in node status/evidence. Null
+    /// means the library does not expose the corresponding control, not zero.
+    pub fn adapter_settings(&self, implementation: &str) -> serde_json::Value {
+        let message_engine = implementation != "openraft";
+        serde_json::json!({
+            "schema": 1,
+            "client_capacity": self.client_capacity(),
+            "client_timeout_ms": CLIENT_TIMEOUT_MS,
+            "tokio_workers": 4,
+            "heartbeat_ms": HEARTBEAT_TICKS * self.tick_ms,
+            "election_timeout_ms": [ELECTION_TICKS * self.tick_ms, 2 * ELECTION_TICKS * self.tick_ms],
+            "election_timeout_upper_inclusive": implementation == "rafter",
+            "election_clock": if message_engine { "logical ticks" } else { "wall clock" },
+            "election_tick_ms": message_engine.then_some(self.tick_ms),
+            "election_policy": if implementation == "rafter" {
+                "base plus deterministic node/term/campaign jitter"
+            } else { "native randomized timeout" },
+            "proposal_batch_entries": message_engine.then_some(self.batch_size),
+            "append_batch_bytes": message_engine.then_some(APPEND_BYTES),
+            "append_batch_entries": (!message_engine).then_some(self.batch_size),
+            "max_inflight_appends": message_engine.then_some(self.max_inflight_appends),
+            "max_inflight_bytes": (implementation == "rafter")
+                .then_some(self.max_inflight_appends * APPEND_BYTES),
+            "application_driver": if !message_engine { "OpenRaft state-machine callback" }
+                else if self.ordered_apply { "bench-common/ApplicationWorker" }
+                else { "inline shared durable application" },
+            "peer_transport": if self.peer_message_stream { "message stream" }
+                else { "request/reply" },
+            "peer_codec": match implementation {
+                "rafter" => "rafter-codec",
+                "raft-rs" => "protobuf",
+                _ => "serde_json",
+            },
+        })
+    }
+
     pub fn load() -> Result<Self> {
         let args: Vec<_> = std::env::args().collect();
         if args.len() != 3 || args[1] != "--config" {
@@ -159,6 +252,9 @@ impl Config {
         Ok(lock)
     }
 }
+
+#[cfg(test)]
+mod config_tests;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {

@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 use bench_compare::{
-    payload_of_size, report_json, ReferenceApplication, WorkloadMetrics, LARGE_PAYLOAD_BYTES,
-    LARGE_PAYLOAD_PIPELINE_DEPTH, LARGE_PAYLOAD_PROPOSALS, PAYLOAD_BYTES, PIPELINED_PROPOSALS,
-    PIPELINE_DEPTH, SERIAL_PROPOSALS,
+    payload_of_size, report_json, ReferenceApplication, WorkloadMetrics, APPEND_BATCH_BYTES,
+    LARGE_PAYLOAD_BYTES, LARGE_PAYLOAD_PIPELINE_DEPTH, LARGE_PAYLOAD_PROPOSALS,
+    MAX_INFLIGHT_APPENDS, PAYLOAD_BYTES, PIPELINED_PROPOSALS, PIPELINE_DEPTH, SERIAL_PROPOSALS,
 };
 use raft::prelude::{Config, Message, Snapshot};
 use raft::storage::MemStorage;
@@ -46,6 +46,19 @@ fn main() {
             &[serial, pipelined, large_payload],
         )
     );
+}
+
+#[cfg(test)]
+mod comparison_tests {
+    use super::*;
+
+    #[test]
+    fn serial_and_partial_bursts_apply_to_every_voter() {
+        for window in [1, 4] {
+            let result = proposal_workload("test", 7, PAYLOAD_BYTES, window);
+            assert_eq!(result.latencies.len(), 7);
+        }
+    }
 }
 
 /// Drives `total` proposals through the elected leader in submission bursts
@@ -87,11 +100,26 @@ fn proposal_workload(
                 latencies.push(at.elapsed());
             }
         });
+        // Match the other engines' explicit commit-propagation heartbeat.
+        cluster
+            .nodes
+            .get_mut(&LEADER)
+            .expect("leader exists")
+            .ping();
+        cluster.pump(&mut |_| {});
+        for application in cluster.applications.values() {
+            application.assert_applied_bytes((total - remaining) * payload_bytes);
+        }
     }
     let elapsed = started.elapsed();
     assert!(
         submitted_at.is_empty(),
         "every proposal commits and applies at the leader"
+    );
+    assert_eq!(
+        latencies.len(),
+        total,
+        "one leader-side latency per proposal"
     );
 
     WorkloadMetrics {
@@ -224,7 +252,8 @@ fn open_node(id: u64) -> RawNode<MemStorage> {
         heartbeat_tick: 3,
         // Matches rafter's 512 KiB per-append byte cap; the raft-rs default
         // of 0 means one entry per append message, which would be unfair.
-        max_size_per_msg: 512 * 1024,
+        max_size_per_msg: APPEND_BATCH_BYTES as u64,
+        max_inflight_msgs: MAX_INFLIGHT_APPENDS,
         ..Config::default()
     };
     let storage = MemStorage::new_with_conf_state((VOTERS.to_vec(), vec![]));
