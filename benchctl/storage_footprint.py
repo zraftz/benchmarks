@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from stat import S_ISLNK, S_ISREG
 from typing import Any
 
 
@@ -61,7 +62,7 @@ def _empty_totals() -> dict[str, dict[str, int]]:
     }
 
 
-def capture(root: Path) -> dict[str, Any]:
+def capture(root: Path, *, allow_disappearing: bool = False) -> dict[str, Any]:
     """Capture regular-file sizes without retaining or hashing live node data."""
     if not root.is_dir():
         raise ValueError("storage footprint root is not a directory")
@@ -73,12 +74,17 @@ def capture(root: Path) -> dict[str, Any]:
         files = []
         totals = _empty_totals()
         for path in sorted(directory.rglob("*")):
-            if path.is_symlink():
+            try:
+                stat = path.lstat()
+            except FileNotFoundError:
+                if allow_disappearing:
+                    continue
+                raise
+            if S_ISLNK(stat.st_mode):
                 raise ValueError("symlink in live storage footprint")
-            if not path.is_file():
+            if not S_ISREG(stat.st_mode):
                 continue
             relative = path.relative_to(root)
-            stat = path.stat()
             category = _category(relative)
             logical = stat.st_size
             allocated = getattr(stat, "st_blocks", 0) * 512

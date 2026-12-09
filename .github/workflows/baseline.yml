@@ -15,7 +15,7 @@ on:
       suite:
         description: Benchmark suite
         type: choice
-        options: [both, durable, microbench, rafter-only, reclamation, write-path-ablation]
+        options: [both, durable, microbench, rafter-only, reclamation, write-path-ablation, wal-follow-ups]
         default: both
         required: true
       prior_hard_state:
@@ -103,7 +103,7 @@ jobs:
     concurrency:
       group: baseline-benchmark
       cancel-in-progress: false
-    if: ${{ inputs.suite != 'write-path-ablation' }}
+    if: ${{ inputs.suite != 'write-path-ablation' && inputs.suite != 'wal-follow-ups' }}
     name: Selected Rafter baseline
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -302,12 +302,16 @@ jobs:
 
   write-path-ablation:
     concurrency:
-      group: write-path-ablation
+      group: write-path-ablation-${{ matrix.profile }}
       cancel-in-progress: false
-    if: ${{ inputs.suite == 'write-path-ablation' }}
-    name: Durable write ablations
+    if: ${{ inputs.suite == 'write-path-ablation' || inputs.suite == 'wal-follow-ups' }}
+    name: Durable write benchmarks (${{ matrix.profile }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON(inputs.suite == 'wal-follow-ups' && '["backend","capacity","maintenance"]' || '["short"]') }}
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -327,12 +331,12 @@ jobs:
           rustup toolchain install "$toolchain" --profile minimal
       - name: Run and verify each write-path variant
         run: |
-          PYTHONPATH=. python3 scripts/ablate-durable-writes.py results/ablation "$RUNNER_TEMP/write-path-data"
+          PYTHONPATH=. python3 scripts/ablate-durable-writes.py results/ablation "$RUNNER_TEMP/write-path-data" --profile "${{ matrix.profile }}"
       - name: Retain write-path evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: write-path-${{ github.run_id }}
+          name: write-path-${{ matrix.profile }}-${{ github.run_id }}
           path: |
             Cargo.lock
             results/ablation/

@@ -194,6 +194,9 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
                 processes=cluster.process_snapshot,
                 load_pid=load.pid,
                 data_path=data,
+                storage_sample=(
+                    lambda path: capture_storage_footprint(path, allow_disappearing=True)
+                ) if getattr(options, "sample_live_storage", False) else None,
             )
             sampler.start()
             fault_node = None

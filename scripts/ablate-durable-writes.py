@@ -1,4 +1,4 @@
-"""Run a short, same-host durable write comparison with independent controls."""
+"""Run same-host durable write benchmarks with predeclared cases."""
 
 import argparse
 import os
@@ -14,35 +14,72 @@ from benchctl.runner import run_case
 from benchctl.suite_plan import execution_plan, load_window_plan, mode_flags
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("data", type=Path)
-    args = parser.parse_args()
-    output, data = args.output.resolve(), args.data.resolve()
-    output.mkdir(parents=True)
-    data.mkdir(parents=True)
-    build_dirs = {backend: data / f"build-{backend}" for backend in ("replace", "wal")}
-    receipts = {}
-    for backend, destination in build_dirs.items():
-        build(backend, peer_group_commit=True, ordered_apply=True)
-        receipts[backend] = archive_build(destination)
-        write_json(output / f"build-{backend}.json", receipts[backend])
+WAL_INLINE = ("rafter", "wal", "inline")
+REPLACE_INLINE = ("rafter", "replace", "inline")
+WAL_MESSAGES = ("rafter", "wal", "messages")
+OPENRAFT = ("openraft", "wal", "inline")
 
-    variants = {
-        "replace-inline": ("rafter", "replace", "inline"),
-        "wal-inline": ("rafter", "wal", "inline"),
-        "wal-worker": ("rafter", "wal", "worker"),
-        "wal-messages": ("rafter", "wal", "messages"),
-        "openraft": ("openraft", "wal", "inline"),
-    }
+PROFILES = {
+    "short": {
+        "variants": {
+            "replace-inline": REPLACE_INLINE,
+            "wal-inline": WAL_INLINE,
+            "wal-worker": ("rafter", "wal", "worker"),
+            "wal-messages": WAL_MESSAGES,
+            "openraft": OPENRAFT,
+        },
+        "repetitions": 5,
+        "rates": [0, 1000],
+        "diagnostic_rates": [0, 1000],
+        "duration": 15,
+        "warmup": 3,
+    },
+    "backend": {
+        "variants": {
+            "replace-inline": REPLACE_INLINE,
+            "wal-inline": WAL_INLINE,
+            "openraft": OPENRAFT,
+            "openraft-async": OPENRAFT,
+        },
+        "repetitions": 4,
+        "rates": [0, 1000],
+        "diagnostic_rates": [0],
+        "duration": 60,
+        "warmup": 10,
+    },
+    "capacity": {
+        "variants": {"wal-inline": WAL_INLINE},
+        "repetitions": 3,
+        "rates": [3000, 5000, 8000, 10000, 12000, 15000],
+        "diagnostic_rates": [],
+        "duration": 60,
+        "warmup": 10,
+    },
+    "maintenance": {
+        "variants": {
+            "wal-retain": WAL_MESSAGES,
+            "wal-reclaim": WAL_MESSAGES,
+        },
+        "repetitions": 2,
+        "rates": [0, 8000],
+        "diagnostic_rates": [8000],
+        "diagnostic_arms": ["wal-reclaim"],
+        "duration": 120,
+        "warmup": 10,
+    },
+}
+
+
+def profile_plan(profile: str) -> list[dict]:
+    config = PROFILES[profile]
+    variants = config["variants"]
     suite = {
         "arms": [(name, engine, 1, backend, 1, False, 8)
                  for name, (engine, backend, _) in variants.items()],
-        "runs": len(variants),
-        "rates": [0, 1000],
-        "diagnostic_arms": list(variants),
-        "diagnostic_rates": [0, 1000],
+        "runs": config["repetitions"],
+        "rates": config["rates"],
+        "diagnostic_arms": config.get("diagnostic_arms", list(variants)),
+        "diagnostic_rates": config["diagnostic_rates"],
         "network_delays_ms": [0],
         "prior_mode": "inline",
         "candidate_mode": "inline",
@@ -52,9 +89,39 @@ def main() -> None:
     plan = execution_plan(suite)
     for case in plan:
         engine, _, mode = variants[case["arm"]]
-        case["options"].update(mode_flags(mode, engine), duration=15, warmup=3)
+        options = case["options"]
+        options.update(mode_flags(mode, engine), duration=config["duration"], warmup=config["warmup"])
+        if profile == "backend" and options["rate"] == 1000:
+            options.update(duration=30, warmup=6)
+        if case["arm"] == "wal-reclaim":
+            options["snapshot_interval_entries"] = 100_000
+        if profile == "maintenance" and options["diagnostics"]:
+            options.update(duration=300, sample_live_storage=True)
+    return plan
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("data", type=Path)
+    parser.add_argument("--profile", choices=PROFILES, default="short")
+    args = parser.parse_args()
+    output, data = args.output.resolve(), args.data.resolve()
+    output.mkdir(parents=True)
+    data.mkdir(parents=True)
+    variants = PROFILES[args.profile]["variants"]
+    build_dirs = {backend: data / f"build-{backend}"
+                  for backend in sorted({variant[1] for variant in variants.values()})}
+    receipts = {}
+    for backend, destination in build_dirs.items():
+        build(backend, peer_group_commit=True, ordered_apply=True)
+        receipts[backend] = archive_build(destination)
+        write_json(output / f"build-{backend}.json", receipts[backend])
+
+    plan = profile_plan(args.profile)
     write_json(output / "plan.json", {
         "benchmark_sha": os.environ.get("GITHUB_SHA"),
+        "profile": args.profile,
         "purpose": "exploratory same-host ablation, with diagnostics in separate cases",
         "variants": variants,
         "windows": load_window_plan(plan),

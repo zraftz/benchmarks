@@ -97,6 +97,12 @@ impl<E: Engine> State<E> {
             return Ok(());
         }
         let encode_started = self.diagnostics.start();
+        let diagnostic_started_unix_ns = encode_started.map(|_| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        });
         let Some(snapshot) = self.application.encode_snapshot_if_idle()? else {
             return Ok(());
         };
@@ -120,6 +126,20 @@ impl<E: Engine> State<E> {
                 .observe("application_snapshot_encode_ns", elapsed);
         }
         let elapsed = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        if let (Some(started_unix_ns), Some(encode_ns)) =
+            (diagnostic_started_unix_ns, encode_elapsed)
+        {
+            eprintln!(
+                "snapshot-maintenance {}",
+                serde_json::json!({
+                    "node": self.config.id,
+                    "applied_index": applied,
+                    "started_unix_ns": started_unix_ns,
+                    "encode_ns": encode_ns,
+                    "publication_and_checkpoint_ns": elapsed,
+                })
+            );
+        }
         self.snapshot_compactions = self.snapshot_compactions.saturating_add(1);
         self.snapshot_compaction_total_ns =
             self.snapshot_compaction_total_ns.saturating_add(elapsed);

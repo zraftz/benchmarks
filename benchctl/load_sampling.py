@@ -22,6 +22,7 @@ class LoadSampler:
         data_path: Path,
         process_sample: Callable[[int], dict] = proc_sample,
         host_sample: Callable[..., dict] = system_sample,
+        storage_sample: Callable[[Path], dict] | None = None,
     ) -> None:
         if interval_seconds <= 0:
             raise ValueError("load sampling interval must be positive")
@@ -33,6 +34,7 @@ class LoadSampler:
         self._data_path = data_path
         self._process_sample = process_sample
         self._host_sample = host_sample
+        self._storage_sample = storage_sample
         self._stop = threading.Event()
         self._error: BaseException | None = None
         self._thread = threading.Thread(
@@ -63,6 +65,9 @@ class LoadSampler:
             "load_generator": self._process_sample(self._load_pid),
             "system": self._host_sample(data_path=self._data_path),
         }
+        if self._storage_sample is not None:
+            observed["storage_sample_unix_ns"] = time.time_ns()
+            observed["storage_sample"] = self._storage_sample(self._data_path)
         self._stream.write(json.dumps(observed) + "\n")
         self._stream.flush()
 
