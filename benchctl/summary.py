@@ -844,8 +844,11 @@ def _service_section(durable: dict | None, headline_variant: str | None,
                        ("p99.9", "saturated_p999_improvement_percent")):
         if no_delay[f"saturated_{label.replace('.', '')}_interpretation"] == "measured regression":
             saturated_regressions.append(f"{label} was {abs(no_delay[key]):.1f}% higher")
-    tail_qualification = (" At no-delay saturation, " + " and ".join(saturated_regressions)
-                          + " while completing that greater load.") if saturated_regressions else ""
+    tail_qualification = (
+        " At their respective saturation points with no added delay, "
+        + " and ".join(saturated_regressions) + "."
+        if saturated_regressions else ""
+    )
     candidate_loss = sum(candidate_accounting.values())
     if candidate_loss:
         result = (

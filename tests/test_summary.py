@@ -831,6 +831,22 @@ class SummaryTests(unittest.TestCase):
             row for row in capacity["rows"] if row["offered_per_second"] == 3000
         )["rafter"]["qualifies"])
 
+    def test_saturation_tail_text_when_candidate_completes_fewer_writes(self):
+        data = durable_data()
+        case = next(
+            case for case in data["cases"]
+            if case["configuration"]["variant"] == "candidate-b32"
+            and case["workload"]["offered_per_second"] == 0
+            and case["workload"]["network_delay_ms"] == 0
+        )
+        case["metrics"].update(
+            throughput_ops_s=1500, client_p99_ms=90, client_p999_ms=112.5,
+        )
+        result = build_summary(durable=data)["sections"][2]["result"]
+        self.assertIn("0.71× as many durable writes", result)
+        self.assertIn("their respective saturation points with no added delay, p99 was", result)
+        self.assertNotIn("greater load", result)
+
     def test_incomplete_suite_suppresses_headline(self):
         data = durable_data()
         data["qualification"] = "failed"
