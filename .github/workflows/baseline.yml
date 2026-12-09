@@ -90,9 +90,6 @@ on:
         required: true
 permissions:
   contents: read
-concurrency:
-  group: ${{ inputs.suite == 'write-path-ablation' && 'write-path-ablation' || 'baseline-benchmark' }}
-  cancel-in-progress: false
 defaults:
   run:
     shell: bash
@@ -103,6 +100,9 @@ env:
   GOTOOLCHAIN: local
 jobs:
   baseline:
+    concurrency:
+      group: baseline-benchmark
+      cancel-in-progress: false
     if: ${{ inputs.suite != 'write-path-ablation' }}
     name: Selected Rafter baseline
     runs-on: ubuntu-24.04
@@ -301,6 +301,9 @@ jobs:
           retention-days: 30
 
   write-path-ablation:
+    concurrency:
+      group: write-path-ablation
+      cancel-in-progress: false
     if: ${{ inputs.suite == 'write-path-ablation' }}
     name: Durable write ablations
     runs-on: ubuntu-24.04
