@@ -25,6 +25,7 @@ type options struct {
 	rate                                                    float64
 	seed                                                    int64
 	operations                                              uint64
+	traceSlowest                                            bool
 }
 type Event struct {
 	Command     Command `json:"command"`
@@ -34,11 +35,18 @@ type Event struct {
 	Reply       Reply   `json:"reply"`
 	Attempts    int     `json:"attempts"`
 }
+type RequestTimes struct {
+	ScheduledNS int64 `json:"scheduled_ns"`
+	StartNS     int64 `json:"start_ns"`
+	EndNS       int64 `json:"end_ns"`
+}
+
 type Second struct {
-	OK        uint64 `json:"ok"`
-	Unknown   uint64 `json:"unknown"`
-	Errors    uint64 `json:"errors"`
-	MaximumNS uint64 `json:"maximum_ns"`
+	OK        uint64        `json:"ok"`
+	Unknown   uint64        `json:"unknown"`
+	Errors    uint64        `json:"errors"`
+	MaximumNS uint64        `json:"maximum_ns"`
+	Slowest   *RequestTimes `json:"slowest_success,omitempty"`
 }
 type stats struct {
 	Attempted, OK, InWindow, Unknown, Errors, Attempts uint64
@@ -46,6 +54,7 @@ type stats struct {
 	Execution, AllExecution                            Histogram
 	Seconds                                            map[int]*Second
 	Events                                             []Event
+	TraceSlowest                                       bool
 }
 
 func (s *stats) record(e Event, window time.Duration, history bool) {
@@ -70,6 +79,11 @@ func (s *stats) record(e Event, window time.Duration, history bool) {
 		s.Seconds[sec].OK++
 		if latency > s.Seconds[sec].MaximumNS {
 			s.Seconds[sec].MaximumNS = latency
+			if s.TraceSlowest {
+				s.Seconds[sec].Slowest = &RequestTimes{
+					ScheduledNS: e.ScheduledNS, StartNS: e.StartNS, EndNS: e.EndNS,
+				}
+			}
 		}
 	} else if e.Reply.Status == "unknown" {
 		s.Unknown++
@@ -102,7 +116,7 @@ func run(o options, nodes map[uint64]string) (map[string]any, []Event, error) {
 		defer c.close()
 		rng := rand.New(rand.NewSource(o.seed + int64(worker)*1000003))
 		sequence := uint64(0)
-		s := stats{Seconds: map[int]*Second{}}
+		s := stats{Seconds: map[int]*Second{}, TraceSlowest: o.traceSlowest}
 		do := func(scheduled time.Time) {
 			sequence++
 			kind := "put"
@@ -200,6 +214,7 @@ func run(o options, nodes map[uint64]string) (map[string]any, []Event, error) {
 			t.Errors += v.Errors
 			if v.MaximumNS > t.MaximumNS {
 				t.MaximumNS = v.MaximumNS
+				t.Slowest = v.Slowest
 			}
 		}
 		events = append(events, s.Events...)
@@ -221,7 +236,11 @@ func run(o options, nodes map[uint64]string) (map[string]any, []Event, error) {
 	sort.Ints(indexes)
 	for _, sec := range indexes {
 		v := total.Seconds[sec]
-		seconds = append(seconds, map[string]any{"second": sec, "ok": v.OK, "unknown": v.Unknown, "errors": v.Errors, "max_latency_ms": float64(v.MaximumNS) / 1e6})
+		row := map[string]any{"second": sec, "ok": v.OK, "unknown": v.Unknown, "errors": v.Errors, "max_latency_ms": float64(v.MaximumNS) / 1e6}
+		if v.Slowest != nil {
+			row["slowest_success"] = v.Slowest
+		}
+		seconds = append(seconds, row)
 	}
 	result := map[string]any{"schema": 3, "kind": "networked-kv", "contract": "durable-log+durable-application-v1/logged-reads",
 		"generator":     map[string]any{"go": runtime.Version(), "gomaxprocs": runtime.GOMAXPROCS(0), "logical_cpus": runtime.NumCPU(), "history_enabled": o.history != ""},
@@ -251,6 +270,7 @@ func main() {
 	flag.Float64Var(&o.rate, "rate", 0, "scheduled operations/s; 0 selects closed loop")
 	flag.Int64Var(&o.seed, "seed", 1, "workload seed")
 	flag.Uint64Var(&o.operations, "operations", 0, "optional operation cap, useful for qualification")
+	flag.BoolVar(&o.traceSlowest, "trace-slowest-per-second", false, "retain timestamps for the slowest successful request per completion second")
 	flag.Parse()
 	if o.session == "" || len(o.session) > 100 || o.duration <= 0 || o.duration > 24*time.Hour || o.timeout <= 0 || o.timeout > time.Minute || o.concurrency < 1 || o.concurrency > 1024 || o.payload < 1 || o.payload > 65536 || o.keyspace < 1 || math.IsNaN(o.rate) || math.IsInf(o.rate, 0) || len(o.namespace) > 200 || o.rate < 0 || o.rate > 1e7 || o.readPercent < 0 || o.casPercent < 0 || o.readPercent+o.casPercent > 100 {
 		fatal(fmt.Errorf("invalid options"))

@@ -55,6 +55,20 @@ PROFILES = {
         "duration": 60,
         "warmup": 10,
     },
+    "snapshot-tail": {
+        "variants": {
+            "no-snapshot": WAL_MESSAGES,
+            "snapshot-only": WAL_MESSAGES,
+            "snapshot-wal": WAL_MESSAGES,
+            "snapshot-app": WAL_MESSAGES,
+            "snapshot-both": WAL_MESSAGES,
+        },
+        "repetitions": 5,
+        "rates": [8000],
+        "diagnostic_rates": [8000],
+        "duration": 40,
+        "warmup": 8,
+    },
     "maintenance": {
         "variants": {
             "wal-retain": WAL_MESSAGES,
@@ -97,6 +111,20 @@ def profile_plan(profile: str) -> list[dict]:
             options["snapshot_interval_entries"] = 100_000
         if profile == "maintenance" and options["diagnostics"]:
             options.update(duration=300, sample_live_storage=True)
+        if profile == "snapshot-tail":
+            arm = case["arm"]
+            if arm != "no-snapshot":
+                options["snapshot_interval_entries"] = 100_000
+            # A fresh, 70-second store at 8,000 x 512-byte writes stays well
+            # below 1 GiB even with record overhead. Verify no rotations or
+            # application checkpoints occurred in the deferred arms.
+            if arm not in ("snapshot-wal", "snapshot-both"):
+                options["wal_reclamation_bytes"] = 1024 ** 3
+            if arm not in ("snapshot-app", "snapshot-both"):
+                options["application_checkpoint_bytes"] = 1024 ** 3
+                options["require_application_checkpoint"] = False
+            if options["diagnostics"]:
+                options.update(duration=60, warmup=10, trace_slowest_per_second=True)
     return plan
 
 

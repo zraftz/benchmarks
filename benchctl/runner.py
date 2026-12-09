@@ -96,6 +96,12 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
         and receipt
         and receipt.get("rafter_hard_state_backend") == "wal"
     )
+    expect_checkpoint = (
+        implementation == "rafter"
+        and getattr(options, "diagnostics", False)
+        and getattr(options, "snapshot_interval_entries", 0) > 0
+        and getattr(options, "require_application_checkpoint", True)
+    )
     manifest = {"schema": 1, "implementation": implementation, "case_id": case_id,
         "scenario": options.scenario, "topology": "three processes on one host; real TCP, not three physical hosts",
         "smoke": options.smoke, "controller_start_unix_ns": time.time_ns(),
@@ -115,11 +121,7 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
             else None
         ),
         "application_checkpoint_stage_observation": (
-            {"schema": 1, "required": True}
-            if implementation == "rafter"
-            and getattr(options, "diagnostics", False)
-            and getattr(options, "snapshot_interval_entries", 0)
-            else None
+            {"schema": 1, "required": True} if expect_checkpoint else None
         ),
         "retired_log_worker_observation": (
             {"schema": 1, "required": True}
@@ -183,6 +185,8 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
             concurrency=options.concurrency, payload=options.payload, rate=options.rate,
             keyspace=options.keyspace, seed=options.seed, reads=options.read_percent,
             cas=options.cas_percent, namespace="bench", timeout=options.timeout)
+        if getattr(options, "trace_slowest_per_second", False):
+            args.append("--trace-slowest-per-second")
         write_json(directory / "load-command.json", {"argv": args})
         with (directory / "load.log").open("xb") as output, (directory / "process-samples.jsonl").open("x") as samples:
             start = time.monotonic()
@@ -363,9 +367,7 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
                 ),
                 wal_reclamation_stages=getattr(options, "diagnostics", False),
                 application_checkpoint_stages=getattr(options, "diagnostics", False),
-                require_application_checkpoint_stage_activity=getattr(
-                    options, "diagnostics", False
-                ),
+                require_application_checkpoint_stage_activity=expect_checkpoint,
                 retired_log_worker=True,
                 require_retired_log_worker_activity=True,
             )

@@ -117,18 +117,37 @@ impl<E: Engine> State<E> {
             bail!("application snapshot boundary is ahead of committed or dispatched state")
         }
         let payload_bytes = snapshot.payload.len() as u64;
+        let native_before =
+            encode_started.map(|_| self.engine.stats()["persistence_diagnostics"].clone());
         let started = Instant::now();
         self.engine
             .compact_snapshot(snapshot.applied_index, &snapshot.payload)?;
+        let raft_compaction_ns =
+            encode_started.map(|_| started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
         self.application.maintain_snapshot(snapshot)?;
         if let Some(elapsed) = encode_elapsed {
             self.diagnostics
                 .observe("application_snapshot_encode_ns", elapsed);
         }
         let elapsed = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-        if let (Some(started_unix_ns), Some(encode_ns)) =
-            (diagnostic_started_unix_ns, encode_elapsed)
-        {
+        if let (Some(started_unix_ns), Some(encode_ns), Some(raft_ns), Some(native_before)) = (
+            diagnostic_started_unix_ns,
+            encode_elapsed,
+            raft_compaction_ns,
+            native_before,
+        ) {
+            let status = self.engine.stats();
+            let native_stages: serde_json::Map<String, serde_json::Value> = status
+                ["persistence_diagnostics"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, after)| {
+                    let before = native_before[name]["total_ns"].as_u64()?;
+                    let elapsed = after["total_ns"].as_u64()?.checked_sub(before)?;
+                    (elapsed > 0).then(|| (name.clone(), elapsed.into()))
+                })
+                .collect();
             eprintln!(
                 "snapshot-maintenance {}",
                 serde_json::json!({
@@ -137,6 +156,9 @@ impl<E: Engine> State<E> {
                     "started_unix_ns": started_unix_ns,
                     "encode_ns": encode_ns,
                     "publication_and_checkpoint_ns": elapsed,
+                    "raft_compaction_ns": raft_ns,
+                    "application_maintenance_ns": elapsed.saturating_sub(raft_ns),
+                    "native_stages_ns": native_stages,
                 })
             );
         }
