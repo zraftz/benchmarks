@@ -33,18 +33,21 @@ type BenchNode =
     DurableRaftNode<InMemoryRaftHardStateStore, InMemoryRaftLogSegment, InMemoryRaftSnapshotStore>;
 
 fn main() {
-    let serial = proposal_workload("serial", SERIAL_PROPOSALS, PAYLOAD_BYTES, 1);
+    let collect_shape = std::env::var_os("BENCH_RAFTER_SKIP_PROPOSAL_SHAPE").is_none();
+    let serial = proposal_workload("serial", SERIAL_PROPOSALS, PAYLOAD_BYTES, 1, collect_shape);
     let pipelined = proposal_workload(
         "pipelined",
         PIPELINED_PROPOSALS,
         PAYLOAD_BYTES,
         PIPELINE_DEPTH,
+        collect_shape,
     );
     let large_payload = proposal_workload(
         "large_payload",
         LARGE_PAYLOAD_PROPOSALS,
         LARGE_PAYLOAD_BYTES,
         LARGE_PAYLOAD_PIPELINE_DEPTH,
+        collect_shape,
     );
     let mut workloads = vec![serial, pipelined, large_payload];
     if std::env::var_os("BENCH_RAFTER_EXTRA_WORKLOADS").is_some() {
@@ -71,8 +74,11 @@ mod comparison_tests {
     #[test]
     fn serial_and_partial_bursts_apply_to_every_voter() {
         for window in [1, 4] {
-            let result = proposal_workload("test", 7, PAYLOAD_BYTES, window);
-            assert_eq!(result.latencies.len(), 7);
+            for collect_shape in [true, false] {
+                let result = proposal_workload("test", 7, PAYLOAD_BYTES, window, collect_shape);
+                assert_eq!(result.latencies.len(), 7);
+                assert_eq!(result.shape.is_some(), collect_shape);
+            }
         }
     }
 }
@@ -85,8 +91,10 @@ fn proposal_workload(
     total: usize,
     payload_bytes: usize,
     window: usize,
+    collect_shape: bool,
 ) -> WorkloadMetrics {
     let mut cluster = Cluster::elect();
+    cluster.collect_shape = collect_shape;
 
     let mut latencies = Vec::with_capacity(total);
     let mut submitted_at: BTreeMap<LogIndex, Instant> = BTreeMap::new();
@@ -98,7 +106,9 @@ fn proposal_workload(
     while remaining > 0 {
         let batch = remaining.min(window);
         remaining -= batch;
-        shape.proposal_batches += 1;
+        if collect_shape {
+            shape.proposal_batches += 1;
+        }
         let now = Instant::now();
         for _ in 0..batch {
             next_index = LogIndex(next_index.0 + 1);
@@ -116,7 +126,9 @@ fn proposal_workload(
                 .collect();
             cluster.step_leader_batch(inputs)
         };
-        shape.leader_broadcast_rounds += leader_broadcast_rounds(&outputs, cluster.leader_id);
+        if collect_shape {
+            shape.leader_broadcast_rounds += leader_broadcast_rounds(&outputs, cluster.leader_id);
+        }
         cluster.pump(
             outputs,
             &mut |index| {
@@ -131,7 +143,9 @@ fn proposal_workload(
         // Each harness explicitly triggers one heartbeat after its burst, then
         // drains application on all voters before admitting the next burst.
         let flush = cluster.step_leader(RaftInput::Tick);
-        shape.leader_broadcast_rounds += leader_broadcast_rounds(&flush, cluster.leader_id);
+        if collect_shape {
+            shape.leader_broadcast_rounds += leader_broadcast_rounds(&flush, cluster.leader_id);
+        }
         cluster.pump(flush, &mut |_| {}, &mut |_, _| {}, &mut shape);
         for application in cluster.applications.values() {
             application.assert_applied_bytes((total - remaining) * payload_bytes);
@@ -155,7 +169,7 @@ fn proposal_workload(
         max_in_flight: window,
         elapsed,
         latencies,
-        shape: Some(shape),
+        shape: collect_shape.then_some(shape),
         service_shape: None,
         read_shape: None,
         codec_shape: None,
@@ -480,6 +494,7 @@ struct Cluster {
     nodes: BTreeMap<NodeId, BenchNode>,
     applications: BTreeMap<NodeId, ReferenceApplication>,
     leader_id: NodeId,
+    collect_shape: bool,
 }
 
 impl Cluster {
@@ -502,6 +517,7 @@ impl Cluster {
                 .map(|id| (id, ReferenceApplication::default()))
                 .collect(),
             leader_id: NodeId(1),
+            collect_shape: true,
         };
 
         // Node 1's election timeout fires first (jitter-free config, ticked
@@ -631,10 +647,12 @@ impl Cluster {
     ) {
         let mut queue: VecDeque<_> = outputs.into();
         while let Some((from, output)) = queue.pop_front() {
-            record_shape(from, self.leader_id, &output, shape);
+            if self.collect_shape {
+                record_shape(from, self.leader_id, &output, shape);
+            }
             match output {
                 RaftOutput::Send { to, message } => {
-                    if self.response_can_evaluate_commit(from, to, &message) {
+                    if self.collect_shape && self.response_can_evaluate_commit(from, to, &message) {
                         shape.commit_evaluations += 1;
                     }
                     let responses = self
