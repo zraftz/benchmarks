@@ -49,7 +49,7 @@ fn main() {
     if std::env::var_os("BENCH_RAFTER_EXTRA_WORKLOADS").is_some() {
         workloads.push(read_index_under_write_load());
         workloads.push(read_index_batch());
-        workloads.push(lease_read());
+        workloads.push(quorum_read_with_lease_requested());
         workloads.push(leader_failover_under_queued_proposals());
     }
     println!(
@@ -303,14 +303,8 @@ fn read_index_batch() -> WorkloadMetrics {
     }
 }
 
-/// Measures the read-heavy product knob: with lease reads explicitly enabled,
-/// and after a current-term commit plus quorum acknowledgement establishes the
-/// lease, every read barrier should grant locally with no confirmation round.
-///
-/// This workload is Rafter-only because it depends on Rafter's documented
-/// tick-skew lease assumption and the pre-vote/check-quorum foundation exposed
-/// by `NodeConfig::with_lease_reads`.
-fn lease_read() -> WorkloadMetrics {
+/// Measures quorum reads when the caller requests a lease.
+fn quorum_read_with_lease_requested() -> WorkloadMetrics {
     let mut cluster = Cluster::elect_with_config(8, true);
     let mut setup_shape = ShapeMetrics::default();
     let setup_outputs = cluster.step_leader(RaftInput::ClientProposal {
@@ -319,7 +313,7 @@ fn lease_read() -> WorkloadMetrics {
     cluster.pump(setup_outputs, &mut |_| {}, &mut |_, _| {}, &mut setup_shape);
     assert!(
         cluster.leader().commit_index() > LogIndex::ZERO,
-        "setup commits a current-term entry before lease reads are measured"
+        "setup commits a current-term entry before quorum reads are measured"
     );
 
     let mut latencies = Vec::with_capacity(LEASE_READ_REQUESTS);
@@ -348,17 +342,17 @@ fn lease_read() -> WorkloadMetrics {
             },
             &mut ShapeMetrics::default(),
         );
-        assert!(granted, "lease read grants synchronously");
+        assert!(granted, "read grants after the quorum replies");
     }
 
     assert_eq!(read_shape.read_requests, read_shape.read_grants);
     assert_eq!(
-        read_shape.confirmation_rounds, 0,
-        "lease reads must not broadcast confirmation rounds while the lease holds"
+        read_shape.confirmation_rounds, LEASE_READ_REQUESTS,
+        "every read requires a quorum round even when the caller requests a lease"
     );
 
     WorkloadMetrics {
-        name: "lease_read",
+        name: "quorum_read_with_lease_requested",
         proposals: LEASE_READ_REQUESTS,
         payload_bytes: 0,
         max_in_flight: 1,
@@ -717,6 +711,7 @@ fn open_node(
     let peers: Vec<NodeId> = ids.iter().copied().filter(|peer| *peer != id).collect();
     let config = NodeConfig::new(id, peers, election_timeout_ticks)
         .expect("bench config is valid")
+        .with_election_jitter_ticks(0)
         .with_lease_reads(lease_reads);
     DurableRaftNode::new(config, InMemoryRaftHardStateStore::new()).expect("node hydrates")
 }

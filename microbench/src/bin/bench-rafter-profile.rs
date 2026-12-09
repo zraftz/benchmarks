@@ -294,7 +294,9 @@ impl Cluster {
 
 fn open_node(id: NodeId, ids: &[NodeId; 3]) -> BenchNode {
     let peers: Vec<NodeId> = ids.iter().copied().filter(|peer| *peer != id).collect();
-    let config = NodeConfig::new(id, peers, 1).expect("bench config is valid");
+    let config = NodeConfig::new(id, peers, 1)
+        .expect("bench config is valid")
+        .with_election_jitter_ticks(0);
     DurableRaftNode::new(config, InMemoryRaftHardStateStore::new()).expect("node hydrates")
 }
 
