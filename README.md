@@ -1,6 +1,6 @@
 # Raft benchmarks
 
-Current qualified durable-service evidence: [one-minute summary](reports/qualified-35386922113/summary.md) ·
+Historical qualified durable-service evidence: [one-minute summary](reports/qualified-35386922113/summary.md) ·
 [static HTML](reports/qualified-35386922113/report.html) ·
 [normalized JSON](reports/qualified-35386922113/summary.json)
 
@@ -9,7 +9,7 @@ and Rafter `88d43848e460187cfb80a15a28c3ef855b20595b` exactly as measured.
 Benchmark commit `8ee6e2c1f6f396f9b1212ba7aae8a0f7a0a3bad7` has the same Git tree as
 the recorded benchmark source; the archived report does not relabel the run.
 
-Qualified in-memory evidence: [summary](reports/qualified-in-memory-34654362991/summary.md) ·
+Historical qualified in-memory evidence: [summary](reports/qualified-in-memory-34654362991/summary.md) ·
 [HTML](reports/qualified-in-memory-34654362991/report.html) ·
 [JSON](reports/qualified-in-memory-34654362991/summary.json)
 
@@ -22,13 +22,15 @@ Compare Rafter, raft-rs, and OpenRaft with two suites:
 
 ## Run on GitHub
 
-Open **Actions → Baseline benchmark → Run workflow**. Choose the suite and enter
-any Rafter branch, tag, or full commit SHA. Leave it blank to use the checked-in
-pin. Both suites resolve the same SHA and retain their exact dependency locks.
+Open **Actions → Baseline benchmark → Run workflow**. Leave `rafter_ref`
+blank to use the checked-in split component pins in
+[`implementations.lock.json`](implementations.lock.json). Supply a tracked
+component JSON file in the format used by Rafter Qualification's
+`components.json` to benchmark a different compatible stack. Both Cargo
+workspaces validate and retain the exact graph.
 
 ```sh
-gh workflow run baseline.yml --repo zraftz/benchmarks --ref perf/raft-performance \
-  -f suite=both -f rafter_ref=perf/raft-performance
+gh workflow run baseline.yml --repo zraftz/benchmarks -f suite=both
 ```
 
 Download the `benchmarks-<run-id>` artifact. Open `results/microbench/report.html`
@@ -42,8 +44,7 @@ and one exact Rafter SHA, and retains the report even when an objective fails:
 
 ```sh
 gh workflow run baseline.yml --repo zraftz/benchmarks \
-  --ref perf/raft-performance -f suite=reclamation \
-  -f rafter_ref=<exact-40-character-sha>
+  -f suite=reclamation
 ```
 
 This hosted path deliberately does not claim the fixed-machine qualification.
@@ -130,13 +131,13 @@ this command. Use a new output directory after correcting the host condition.
 ```sh
 ./raft-bench microbench --runs 7
 
-./raft-bench build --rafter-ref perf/raft-performance
+./raft-bench build
 ./raft-bench run --rates 0,100,1000 --runs 3 --data-root /path/to/benchmark-disk
 ```
 
 `--rafter-ref` is also accepted by `microbench`. Selection updates both local
 manifests and lockfiles; omitted refs use the current selection. Use
-`./raft-bench select-rafter <SHA>` to select once before running both suites.
+`./raft-bench select-rafter components.json` to select once before running both suites.
 Rafter source is fetched as a dependency; its checkout is never edited.
 Paired suites archive both builds, run their functional smokes, then restore the
 tracked dependency selection and invalidate the working build receipt. This
@@ -146,12 +147,12 @@ runner tests and builds it once, then archives that identical verified binary
 and receipt for both runtime configurations.
 Pipeline experiments may vary the bounded per-follower replication window with
 `--max-inflight-appends`; the default remains Rafter's eight append batches.
-The WAL pipeline can also run the finite live-reclamation smoke directly:
+Run the finite WAL snapshot and reclamation smoke directly:
 
 ```sh
-./raft-bench build --rafter-hard-state wal --pipelined-durability
+./raft-bench build --rafter-hard-state wal --peer-group-commit --ordered-apply
 ./raft-bench run --smoke --implementations rafter --rates 0 \
-  --pipelined-durability --peer-batch-size 32 \
+  --ordered-apply --peer-message-stream --peer-batch-size 32 \
   --snapshot-interval-entries 8 --scenario snapshot-catchup \
   --application-checkpoint-bytes 1
 ```
@@ -236,32 +237,31 @@ implicitly. The baseline workflow exposes the same choices as
 `headline_rafter_variant` and `headline_openraft_control`, so a multi-variant
 run can publish a predeclared headline without choosing after seeing results.
 
+The archived pipeline and journal results describe the original source and
+builds. The current split stack measures synchronous durable stepping with
+replace or WAL hard state. Run `scripts/storage-checks EVIDENCE_DIRECTORY` to
+check publication, reopen, and fixed-suffix WAL reclamation on the current pins.
+
 ## Compare changes
 
-All active performance work uses `perf/raft-performance`. In paired CI, give
-prior and candidate Rafter refs, choose each embedding mode, and keep batch caps
+In paired CI, give prior and candidate split component pins, choose each embedding mode, and keep batch caps
 fixed to isolate a change. Runs alternate both revisions with OpenRaft on one
 runner. Timing and diagnostic cases stay separate in `results/paired/`.
 
 | Option | Purpose |
 |---|---|
 | Build `--peer-group-commit`, run `--peer-batch-size 32` | Drain ready peer events into one durable batch |
-| Build/run `--ordered-apply` | Persist application work through Rafter's public bounded ordered worker |
+| Build/run `--ordered-apply` | Persist application work through the benchmark's bounded ordered worker |
 | Run `--peer-message-stream --implementations rafter,raft-rs` | Send peer messages without empty transport replies |
-| Build `--rafter-hard-state journal` or `wal` | Select supported native storage; `replace` is the default |
-| Build/run `--pipelined-durability` | Rafter only: overlap eligible replication and local persistence |
-| Run `--max-speculative-proposals N` | Bound ready proposal batches eligible for that overlap; default 1 |
-| Run `--durable-completion-priority` | Experimental Rafter pipeline scheduling: handle safe ready replication ACKs before proposal batches larger than the speculative limit or one bounded ready prefix of unsubmitted writes, and release ready durable application completions before the next Raft persistence wait |
+| Build `--rafter-hard-state wal` | Select supported native storage; `replace` is the default |
 | Run `--openraft-async-flush --implementations openraft` | Exercise OpenRaft's callback-driven ordered log flusher |
 
-Options require a Rafter revision supporting the corresponding API. Pipeline
-mode also enables ordered apply and message transport. Paired CI offers
-`inline`, `worker`, `messages`, and `pipeline` independently for each revision;
-message modes run with both zero and 2 ms added loopback egress delay unless
+Paired CI offers `inline`, `worker`, and `messages` independently for each
+revision. Message modes run with zero and 2 ms added loopback egress delay unless
 `network_delays_ms` explicitly selects a smaller or different delay set.
 
 Set `prior_rafter_ref` to enable paired CI. Choose `prior_hard_state` and
-`rafter_hard_state` independently; keep both at `wal` to isolate pipelining.
+`rafter_hard_state` independently. Use the same backend to isolate an embedding change.
 Each run uses fresh directories; the WAL has no implicit format migration.
 Build receipts and node stats record the choices. Use `--diagnostics` separately for stage counters,
 empty-append reasons, and bounded sampled operation timelines; timing runs leave them disabled.

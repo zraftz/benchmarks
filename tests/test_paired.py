@@ -30,7 +30,7 @@ class PairedTests(unittest.TestCase):
             workflow,
         )
         self.assertIn(
-            "revision = resolve_ref(requested, Path('.cache/rafter-refs.git'))",
+            "revision = load_selection(requested, pin, Path('.cache/rafter-refs.git'))['rev']",
             workflow,
         )
 
@@ -165,9 +165,9 @@ class PairedTests(unittest.TestCase):
             ["prior", "candidate"],
         )
 
-    def test_only_the_wal_pipeline_adds_snapshot_catchup_smoke(self):
+    def test_ordered_wal_modes_add_snapshot_catchup_smoke(self):
         base = ["durable-kv", "leader-loss", "follower-catchup"]
-        self.assertEqual(worker_smoke_scenarios("messages", "wal"), base)
+        self.assertEqual(worker_smoke_scenarios("messages", "wal"), [*base, "snapshot-catchup"])
         self.assertEqual(worker_smoke_scenarios("pipeline", "journal"), base)
         self.assertEqual(
             worker_smoke_scenarios("pipeline", "wal"),

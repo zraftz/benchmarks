@@ -3,13 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       rafter_ref:
-        description: 'Rafter branch, tag, or full SHA (blank uses checked-in pin)'
+        description: 'Coherent split component JSON path or compatible Rafter kernel ref (blank uses checked-in pins)'
         type: string
         default: ''
       rafter_hard_state:
-        description: 'Candidate Rafter durable backend (journal/wal require matching revision support)'
+        description: 'Candidate Rafter durable backend (replace or WAL)'
         type: choice
-        options: [replace, journal, wal]
+        options: [replace, wal]
         default: replace
         required: true
       suite:
@@ -21,21 +21,21 @@ on:
       prior_hard_state:
         description: Prior Rafter durable backend for paired comparisons
         type: choice
-        options: [replace, journal, wal]
-        default: journal
+        options: [replace, wal]
+        default: replace
       prior_rafter_ref:
-        description: Prior Rafter branch or commit; nonempty enables paired durable comparison
+        description: Prior split component JSON path or compatible kernel ref for paired comparisons
         type: string
         default: ''
       prior_mode:
         description: Prior Rafter embedding
         type: choice
-        options: [inline, worker, messages, pipeline]
+        options: [inline, worker, messages]
         default: inline
       candidate_mode:
         description: Candidate Rafter embedding
         type: choice
-        options: [inline, worker, messages, pipeline]
+        options: [inline, worker, messages]
         default: inline
       prior_peer_batch_size:
         description: Prior Rafter peer batch cap
@@ -188,14 +188,14 @@ jobs:
           python3 - <<'PY'
           import json, os
           from pathlib import Path
-          from benchctl.selection import resolve_ref
+          from benchctl.selection import load_selection
           with open('implementations.lock.json') as stream:
               pin = json.load(stream)['rafter']
           requested = os.environ['RAFTER_REF'].strip()
           paired = bool(os.environ['PRIOR_REF'].strip())
           reclamation = os.environ['SUITE'] == 'reclamation'
           if paired and requested:
-              revision = resolve_ref(requested, Path('.cache/rafter-refs.git'))
+              revision = load_selection(requested, pin, Path('.cache/rafter-refs.git'))['rev']
           elif reclamation and requested:
               revision = requested.lower()
           else:
@@ -264,8 +264,8 @@ jobs:
             PRIOR_REF="$CANDIDATE_REF"
             PRIOR_HARD_STATE=wal
             CANDIDATE_HARD_STATE=wal
-            PRIOR_MODE=pipeline
-            CANDIDATE_MODE=pipeline
+            PRIOR_MODE=messages
+            CANDIDATE_MODE=messages
             PRIOR_BATCH=32
             CANDIDATE_BATCHES=32
             PRIOR_SPECULATIVE=1
@@ -274,8 +274,8 @@ jobs:
             CANDIDATE_INFLIGHT=8
             PRIOR_COMBINE=false
             CANDIDATE_COMBINE=false
-            PRIOR_COMPLETION_PRIORITY=true
-            CANDIDATE_COMPLETION_PRIORITY=true
+            PRIOR_COMPLETION_PRIORITY=false
+            CANDIDATE_COMPLETION_PRIORITY=false
             PAIRED_RATES=3000,0
             PAIRED_DIAGNOSTIC_RATES=3000,0
             NETWORK_DELAYS=0

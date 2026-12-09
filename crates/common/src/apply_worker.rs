@@ -1,6 +1,10 @@
-//! Benchmark integration for Rafter's public bounded application worker.
+//! Benchmark integration for the benchmark's bounded application worker.
 //! Credits cover queued, in-progress, and completed-but-unconsumed entries.
 //! The Raft owner never blocks submitting work or receiving a completion.
+use crate::application::{
+    ApplicationEntry, ApplicationEvent, ApplicationFailureKind,
+    ApplicationWorker as DurableApplicationWorker, ApplicationWorkerOptions, DurableApplication,
+};
 use crate::{
     diagnostics::Diagnostics,
     model::{ApplicationSnapshot, Applied, DurableModel, EncodedApplicationSnapshot, Outcome},
@@ -8,10 +12,6 @@ use crate::{
 };
 use anyhow::{bail, Result};
 use rafter::LogIndex;
-use rafter_runtime::application::{
-    ApplicationEntry, ApplicationEvent, ApplicationFailureKind,
-    ApplicationWorker as RafterApplicationWorker, ApplicationWorkerOptions, DurableApplication,
-};
 use std::{
     collections::{BTreeMap, VecDeque},
     error::Error,
@@ -196,7 +196,7 @@ struct PendingQuery {
 }
 
 pub struct ApplyWorker {
-    worker: Option<RafterApplicationWorker<Applied, WorkerStore>>,
+    worker: Option<DurableApplicationWorker<Applied, WorkerStore>>,
     store: SharedStore,
     queued: Option<Queued>,
     queries: Mutex<VecDeque<PendingQuery>>,
@@ -230,7 +230,7 @@ impl ApplyWorker {
         );
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let worker_wake = Arc::clone(&wake);
-        let worker = RafterApplicationWorker::start(worker_store, options, move || worker_wake())
+        let worker = DurableApplicationWorker::start(worker_store, options, move || worker_wake())
             .expect("failed to start Rafter application worker");
         Self {
             worker: Some(worker),
@@ -244,7 +244,7 @@ impl ApplyWorker {
         }
     }
 
-    fn worker(&self) -> &RafterApplicationWorker<Applied, WorkerStore> {
+    fn worker(&self) -> &DurableApplicationWorker<Applied, WorkerStore> {
         self.worker
             .as_ref()
             .expect("application worker is present while the actor is live")
@@ -407,10 +407,6 @@ impl ApplyWorker {
                 self.fail_queries(&detail);
                 bail!("application worker failed: {detail}")
             }
-            _ => {
-                self.fail_queries("unsupported application worker event");
-                bail!("unsupported application worker event")
-            }
         }
     }
 
@@ -485,7 +481,7 @@ impl ApplyWorker {
         );
         let wake = Arc::clone(&self.wake);
         self.worker = Some(
-            RafterApplicationWorker::start(worker_store, options, move || wake())
+            DurableApplicationWorker::start(worker_store, options, move || wake())
                 .map_err(|error| anyhow::anyhow!(error))?,
         );
         self.accepted_through.store(applied, Ordering::Release);

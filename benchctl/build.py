@@ -10,7 +10,7 @@ from .evidence import ROOT, capture, digest, source_digest, write_json
 from .selection import check_resolution
 
 IMPLEMENTATIONS = ("rafter", "raft-rs", "openraft")
-PUBLIC_APPLICATION_WORKER = "rafter-runtime/ApplicationWorker"
+PUBLIC_APPLICATION_WORKER = "bench-common/ApplicationWorker"
 
 
 def build(rafter_hard_state: str = "replace", peer_group_commit: bool = False, ordered_apply: bool = False, pipelined_durability: bool = False) -> None:
@@ -18,22 +18,20 @@ def build(rafter_hard_state: str = "replace", peer_group_commit: bool = False, o
     dist.mkdir(exist_ok=True)
     # A failed rebuild must never leave an earlier receipt usable.
     (dist / "build.json").unlink(missing_ok=True)
-    if rafter_hard_state not in ("replace", "journal", "wal"):
-        raise ValueError("rafter hard state must be replace, journal, or wal")
+    if rafter_hard_state not in ("replace", "wal"):
+        raise ValueError("the split Rafter stack supports replace and WAL hard state")
     if pipelined_durability:
-        peer_group_commit = ordered_apply = True
+        raise ValueError("the split Rafter runtime uses synchronous durable stepping")
     selected = [f"raft-bench-rafter/{rafter_hard_state}-hard-state"] if rafter_hard_state != "replace" else []
     if peer_group_commit:
         selected.append("raft-bench-rafter/peer-group-commit")
     if ordered_apply:
         selected.append("raft-bench-rafter/ordered-apply")
-    if pipelined_durability:
-        selected.append("raft-bench-rafter/pipelined-durability")
     features = ["--features", ",".join(selected)] if selected else []
     if not (ROOT / "Cargo.lock").is_file():
         raise RuntimeError("Cargo.lock is missing; restore the checked-in lockfile before building")
     pins = json.loads((ROOT / "implementations.lock.json").read_text())
-    check_resolution(ROOT, pins["rafter"]["rev"])
+    check_resolution(ROOT, pins["rafter"])
     for tool in ("cargo", "rustc", "go", "protoc", "git"):
         if not shutil.which(tool):
             raise RuntimeError(f"{tool} is missing; see README prerequisites")

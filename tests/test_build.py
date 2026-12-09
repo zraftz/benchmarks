@@ -42,14 +42,22 @@ class BuildTests(unittest.TestCase):
             self.assertEqual((root / "dist/rust-tests.log").read_text(), "compiler failure")
 
     def test_cargo_output_directory_is_staged_and_hashed(self):
-        for backend in ("replace", "journal", "wal"):
+        for backend in ("replace", "wal"):
             with self.subTest(backend=backend):
                 self.check_successful_build(backend)
 
-    def test_pipeline_build_records_all_implied_features(self):
-        self.check_successful_build("wal", pipeline=True)
+    def test_ordered_wal_build_records_features(self):
+        self.check_successful_build("wal", ordered=True)
 
-    def check_successful_build(self, backend, pipeline=False):
+    def test_legacy_build_modes_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("benchctl.build.ROOT", Path(tmp)):
+            with self.assertRaisesRegex(ValueError, "supports replace and WAL"):
+                build("journal")
+            with self.assertRaisesRegex(ValueError, "uses synchronous"):
+                build("wal", pipelined_durability=True)
+
+
+    def check_successful_build(self, backend, ordered=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "source"
             root.mkdir()
@@ -69,24 +77,24 @@ class BuildTests(unittest.TestCase):
                  patch("benchctl.build.subprocess.run", side_effect=run) as commands, \
                  patch("benchctl.build.subprocess.check_output", return_value=json.dumps({"target_directory": str(target)})), \
                  patch("benchctl.build.capture", return_value={}), patch("benchctl.build.source_digest", return_value="source"):
-                build(backend, pipelined_durability=pipeline)
+                build(backend, ordered_apply=ordered, peer_group_commit=ordered)
             cargo_commands = [call.args[0] for call in commands.call_args_list if call.args[0][0] == "cargo"]
             self.assertEqual(len(cargo_commands), 2)
             for command in cargo_commands:
-                if pipeline:
-                    self.assertEqual(command[-2:], ["--features", f"raft-bench-rafter/{backend}-hard-state,raft-bench-rafter/peer-group-commit,raft-bench-rafter/ordered-apply,raft-bench-rafter/pipelined-durability"])
+                if ordered:
+                    self.assertEqual(command[-2:], ["--features", f"raft-bench-rafter/{backend}-hard-state,raft-bench-rafter/peer-group-commit,raft-bench-rafter/ordered-apply"])
                 elif backend != "replace":
                     self.assertEqual(command[-2:], ["--features", f"raft-bench-rafter/{backend}-hard-state"])
                 else:
                     self.assertNotIn("--features", command)
             receipt = json.loads((root / "dist/build.json").read_text())
             self.assertEqual(receipt["rafter_hard_state_backend"], backend)
-            self.assertEqual(receipt["pipelined_durability"], pipeline)
-            self.assertEqual(receipt["peer_group_commit"], pipeline)
-            self.assertEqual(receipt["ordered_apply"], pipeline)
+            self.assertEqual(receipt["pipelined_durability"], False)
+            self.assertEqual(receipt["peer_group_commit"], ordered)
+            self.assertEqual(receipt["ordered_apply"], ordered)
             self.assertEqual(
                 receipt["rafter_application_worker"],
-                "rafter-runtime/ApplicationWorker" if pipeline else None,
+                "bench-common/ApplicationWorker" if ordered else None,
             )
             for name in IMPLEMENTATIONS:
                 binary = root / "dist" / f"raft-bench-{name}"

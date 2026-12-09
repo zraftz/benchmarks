@@ -4,23 +4,17 @@ use rafter_runtime::DurableRaftNode;
 pub use rafter_storage::durable_batch::WalRaftNodeStores as NodeStores;
 #[cfg(feature = "wal-hard-state")]
 use rafter_storage::durable_batch::{WalRaftHardStateStore as HardState, WalRaftLogSegment as Log};
-#[cfg(not(any(feature = "journal-hard-state", feature = "wal-hard-state")))]
+#[cfg(not(feature = "wal-hard-state"))]
 use rafter_storage::FileRaftHardStateStore as HardState;
 #[cfg(not(feature = "wal-hard-state"))]
 use rafter_storage::FileRaftLogSegment as Log;
-#[cfg(not(any(feature = "journal-hard-state", feature = "wal-hard-state")))]
+#[cfg(not(feature = "wal-hard-state"))]
 pub use rafter_storage::FileRaftNodeStores as NodeStores;
 use rafter_storage::FileRaftSnapshotStore;
-#[cfg(all(feature = "journal-hard-state", not(feature = "wal-hard-state")))]
-use rafter_storage::JournalRaftHardStateStore as HardState;
-#[cfg(all(feature = "journal-hard-state", not(feature = "wal-hard-state")))]
-pub use rafter_storage::JournalRaftNodeStores as NodeStores;
 use std::path::Path;
 
 pub const HARD_STATE_BACKEND: &str = if cfg!(feature = "wal-hard-state") {
     "wal"
-} else if cfg!(feature = "journal-hard-state") {
-    "journal"
 } else {
     "replace"
 };
@@ -45,7 +39,3 @@ pub fn open(directory: &Path, wal_reclamation_bytes: u64) -> anyhow::Result<Node
         Ok(NodeStores::open(directory)?)
     }
 }
-
-#[cfg(feature = "pipelined-durability")]
-pub type Pipeline =
-    rafter_runtime::pipelined::ThreadedPipelinedRaftNode<HardState, Log, FileRaftSnapshotStore>;

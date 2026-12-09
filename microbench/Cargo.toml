@@ -10,14 +10,14 @@ publish = false
 [workspace]
 
 [dependencies]
-rafter = { git = "https://github.com/zsumz/rafter", rev = "021f4f9bb2f6960cb75b24f5a627f1872a12d430" }
-rafter-app = { git = "https://github.com/zsumz/rafter", rev = "021f4f9bb2f6960cb75b24f5a627f1872a12d430" }
-rafter-codec = { git = "https://github.com/zsumz/rafter", rev = "021f4f9bb2f6960cb75b24f5a627f1872a12d430" }
-rafter-multiraft = { git = "https://github.com/zsumz/rafter", rev = "021f4f9bb2f6960cb75b24f5a627f1872a12d430" }
-rafter-runtime = { git = "https://github.com/zsumz/rafter", rev = "021f4f9bb2f6960cb75b24f5a627f1872a12d430" }
-rafter-service = { git = "https://github.com/zsumz/rafter", rev = "021f4f9bb2f6960cb75b24f5a627f1872a12d430" }
-rafter-storage = { git = "https://github.com/zsumz/rafter", rev = "021f4f9bb2f6960cb75b24f5a627f1872a12d430" }
-rafter-transport-tls = { git = "https://github.com/zsumz/rafter", rev = "021f4f9bb2f6960cb75b24f5a627f1872a12d430" }
+rafter = { git = "https://github.com/zraftz/rafter.git", rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0" }
+rafter-app = { git = "https://github.com/zraftz/rafter-app.git", rev = "8025da8dddef2eb8e4388b12e41d5e0bbadd9495" }
+rafter-codec = { git = "https://github.com/zraftz/rafter-transport.git", rev = "242441e4caf3368ec7bea3059f0f4c89d39542de" }
+rafter-multiraft = { git = "https://github.com/zraftz/rafter-multiraft.git", rev = "0d2e576f790cffd707443da69b29abcb9355152d" }
+rafter-runtime = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }
+rafter-service = { git = "https://github.com/zraftz/rafter-app.git", rev = "8025da8dddef2eb8e4388b12e41d5e0bbadd9495" }
+rafter-storage = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }
+rafter-transport-tls = { git = "https://github.com/zraftz/rafter-transport.git", rev = "242441e4caf3368ec7bea3059f0f4c89d39542de" }
 
 # tikv/raft-rs. prost-codec instead of the default protobuf-codec: the
 # protobuf codec's build script rejects modern protoc (>= 21.x) and its

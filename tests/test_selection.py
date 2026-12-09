@@ -6,13 +6,15 @@ import unittest
 from unittest.mock import patch
 
 from benchctl.selection import (
+    COMPONENT_PACKAGES,
     LOCKS,
     MANIFESTS,
     REPOSITORY,
     check_resolution,
     capture_rafter_selection,
     resolve_ref,
-    rewrite_lock_sources,
+    lock_source,
+    package_pins,
     restore_rafter_selection,
     select_rafter,
 )
@@ -25,14 +27,23 @@ def fixture(root):
         (root / folder).mkdir(parents=True, exist_ok=True)
     (root / "Cargo.toml").write_text("[workspace]\n")
     (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel="1.88.0"\n')
-    (root / "implementations.lock.json").write_text(json.dumps({"rafter": {"git": REPOSITORY, "rev": OLD}}))
-    packages = ("rafter", "rafter-runtime", "rafter-storage", "rafter-codec")
+    components = {
+        name: {"url": f"https://github.com/zraftz/{name}.git", "rev": OLD, "packages": list(packages)}
+        for name, packages in COMPONENT_PACKAGES.items()
+    }
+    (root / "implementations.lock.json").write_text(json.dumps({
+        "rafter": {"git": REPOSITORY, "rev": OLD, "components": components},
+    }))
+    packages = package_pins(components)
     for name in MANIFESTS:
         manifest = root / name
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text("[dependencies]\n" + "".join(
-            f'{p} = {{ git = "{REPOSITORY}", rev = "{OLD}" }}\n' for p in packages))
-    lock = "".join(f'[[package]]\nname="{p}"\nversion="0.1.0"\nsource="git+{REPOSITORY}?rev={OLD}#{OLD}"\n' for p in packages)
+            f'{package} = {{ git = "{pin["url"]}", rev = "{pin["rev"]}" }}\n'
+            for package, pin in packages.items()))
+    lock = "".join(
+        f'[[package]]\nname="{package}"\nversion="0.1.0"\nsource="{lock_source(pin)}"\n'
+        for package, pin in packages.items())
     lock += '[[package]]\nname="raft"\nversion="0.7.0"\n[[package]]\nname="openraft"\nversion="0.9.24"\n'
     for name in LOCKS:
         (root / name).write_text(lock)
@@ -93,9 +104,10 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(selected["requested_ref"], "perf/test")
             self.assertEqual(len(commands), 2)
             for command in commands:
-                self.assertEqual(command[1:5], ["metadata", "--locked", "--format-version", "1"])
+                self.assertEqual(command[1:4], ["metadata", "--format-version", "1"])
+                self.assertIn("--locked", command)
                 self.assertNotIn("--workspace", command)
-            check_resolution(root, NEW)
+            check_resolution(root, selected)
             self.assertFalse((root / "dist/build.json").exists())
             self.assertFalse((root / "dist/microbench/build.json").exists())
 
@@ -106,28 +118,30 @@ class SelectionTests(unittest.TestCase):
 
             def update(command, **_kwargs):
                 commands.append(command)
-                if command[1] == "metadata":
+                if "--locked" in command:
                     raise subprocess.CalledProcessError(101, command)
 
             with patch("benchctl.selection.ROOT", root), \
                  patch("benchctl.selection.resolve_ref", return_value=NEW), \
                  patch("benchctl.selection.subprocess.run", side_effect=update):
                 select_rafter("perf/test")
-            self.assertEqual([command[1] for command in commands],
-                             ["metadata", "update", "metadata", "update"])
-            for command in commands[1::2]:
-                self.assertEqual(command[1:6], ["update", "-p", "rafter", "--precise", NEW])
-                self.assertNotIn("--workspace", command)
+            self.assertEqual([command[1] for command in commands], ["metadata"] * 4)
+            self.assertEqual(["--locked" in command for command in commands], [True, False, True, False])
 
-    def test_lock_rewrite_changes_only_exact_rafter_sources(self):
-        content = (
-            f'source="git+{REPOSITORY}?rev={OLD}#{OLD}"\n'
-            f'checksum="{OLD}"\n'
-        )
-        self.assertEqual(
-            rewrite_lock_sources(content, OLD, NEW),
-            f'source="git+{REPOSITORY}?rev={NEW}#{NEW}"\nchecksum="{OLD}"\n',
-        )
+    def test_selection_can_change_more_than_one_component(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root)
+            original = json.loads((root / "implementations.lock.json").read_text())["rafter"]
+            selected_components = original["components"]
+            selected_components["rafter-runtime"]["rev"] = NEW
+            pin_file = root / "components.json"
+            pin_file.write_text(json.dumps(selected_components))
+            with patch("benchctl.selection.ROOT", root), patch("benchctl.selection.subprocess.run"):
+                selected = select_rafter(str(pin_file))
+            self.assertEqual(selected["rev"], OLD)
+            self.assertEqual(selected["components"]["rafter-runtime"]["rev"], NEW)
+            check_resolution(root, selected)
 
     def test_failed_resolution_keeps_checkout_and_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -145,4 +159,4 @@ class SelectionTests(unittest.TestCase):
             p = root / "microbench/Cargo.lock"
             p.write_text(p.read_text().replace(OLD, NEW, 1))
             with self.assertRaisesRegex(ValueError, "identity mismatch"):
-                check_resolution(root, OLD)
+                check_resolution(root, json.loads((root / "implementations.lock.json").read_text())["rafter"])

@@ -14,5 +14,5 @@ serde_json.workspace = true
 tokio.workspace = true
 fs2.workspace = true
 crc32fast.workspace = true
-rafter = { git = "https://github.com/zsumz/rafter", rev = "021f4f9bb2f6960cb75b24f5a627f1872a12d430" }
-rafter-runtime = { git = "https://github.com/zsumz/rafter", rev = "021f4f9bb2f6960cb75b24f5a627f1872a12d430" }
+rafter = { git = "https://github.com/zraftz/rafter.git", rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0" }
+rafter-runtime = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }

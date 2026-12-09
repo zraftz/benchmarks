@@ -113,16 +113,14 @@ def reclamation_load_command(options) -> list[str]:
         "--benchmark-sha", benchmark_sha,
         "--prior-hard-state", "wal",
         "--candidate-hard-state", "wal",
-        "--prior-mode", "pipeline",
-        "--candidate-mode", "pipeline",
+        "--prior-mode", "messages",
+        "--candidate-mode", "messages",
         "--prior-peer-batch-size", "32",
         "--peer-batch-sizes", "32",
         "--prior-max-speculative-proposals", "1",
         "--candidate-max-speculative-proposals", "1",
         "--prior-max-inflight-appends", "8",
         "--candidate-max-inflight-appends", "8",
-        "--prior-durable-completion-priority",
-        "--candidate-durable-completion-priority",
         "--prior-snapshot-interval-entries", "0",
         "--candidate-snapshot-interval-entries", options.snapshot_intervals,
         "--runs", str(RECLAMATION_LOAD_RUNS),
@@ -160,8 +158,8 @@ def run(options) -> None:
     if options.openraft_async_flush and implementations != ["openraft"]:
         raise ValueError("the async OpenRaft control requires --implementations openraft")
     if options.snapshot_interval_entries:
-        if implementations != ["rafter"] or not options.pipelined_durability:
-            raise ValueError("snapshot compaction requires one Rafter pipeline implementation")
+        if implementations != ["rafter"] or not options.ordered_apply:
+            raise ValueError("snapshot compaction requires Rafter with ordered application")
         if not 1 <= options.snapshot_interval_entries <= 1_000_000_000:
             raise ValueError("snapshot interval entries must be 1..1000000000")
     if not 1 <= options.application_checkpoint_bytes <= 1024 * 1024 * 1024:
@@ -204,7 +202,7 @@ def run(options) -> None:
         raise RuntimeError("ordered application requires a build with --ordered-apply")
     if ("rafter" in implementations and options.ordered_apply
             and receipt.get("rafter_application_worker") != PUBLIC_APPLICATION_WORKER):
-        raise RuntimeError("ordered application build does not identify Rafter's public application worker")
+        raise RuntimeError("ordered application build does not identify the benchmark application worker")
     if options.pipelined_durability and not receipt.get("pipelined_durability"):
         raise RuntimeError("pipelined durability requires a build with --pipelined-durability")
     if (options.snapshot_interval_entries

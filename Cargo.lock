@@ -1018,12 +1018,12 @@ dependencies = [
 [[package]]
 name = "rafter"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zsumz/rafter?rev=021f4f9bb2f6960cb75b24f5a627f1872a12d430#021f4f9bb2f6960cb75b24f5a627f1872a12d430"
+source = "git+https://github.com/zraftz/rafter.git?rev=e6aa7588d1c2570b13a7a555ca9e86292d2909d0#e6aa7588d1c2570b13a7a555ca9e86292d2909d0"
 
 [[package]]
 name = "rafter-codec"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zsumz/rafter?rev=021f4f9bb2f6960cb75b24f5a627f1872a12d430#021f4f9bb2f6960cb75b24f5a627f1872a12d430"
+source = "git+https://github.com/zraftz/rafter-transport.git?rev=242441e4caf3368ec7bea3059f0f4c89d39542de#242441e4caf3368ec7bea3059f0f4c89d39542de"
 dependencies = [
  "rafter",
  "rafter-crc32",
@@ -1032,12 +1032,12 @@ dependencies = [
 [[package]]
 name = "rafter-crc32"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zsumz/rafter?rev=021f4f9bb2f6960cb75b24f5a627f1872a12d430#021f4f9bb2f6960cb75b24f5a627f1872a12d430"
+source = "git+https://github.com/zraftz/rafter-runtime.git?rev=21c1e85e47a8fc288365c5e0c475ee16daa73d17#21c1e85e47a8fc288365c5e0c475ee16daa73d17"
 
 [[package]]
 name = "rafter-runtime"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zsumz/rafter?rev=021f4f9bb2f6960cb75b24f5a627f1872a12d430#021f4f9bb2f6960cb75b24f5a627f1872a12d430"
+source = "git+https://github.com/zraftz/rafter-runtime.git?rev=21c1e85e47a8fc288365c5e0c475ee16daa73d17#21c1e85e47a8fc288365c5e0c475ee16daa73d17"
 dependencies = [
  "rafter",
  "rafter-runtime-api",
@@ -1047,7 +1047,7 @@ dependencies = [
 [[package]]
 name = "rafter-runtime-api"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zsumz/rafter?rev=021f4f9bb2f6960cb75b24f5a627f1872a12d430#021f4f9bb2f6960cb75b24f5a627f1872a12d430"
+source = "git+https://github.com/zraftz/rafter-runtime.git?rev=21c1e85e47a8fc288365c5e0c475ee16daa73d17#21c1e85e47a8fc288365c5e0c475ee16daa73d17"
 dependencies = [
  "rafter",
 ]
@@ -1055,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "rafter-storage"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zsumz/rafter?rev=021f4f9bb2f6960cb75b24f5a627f1872a12d430#021f4f9bb2f6960cb75b24f5a627f1872a12d430"
+source = "git+https://github.com/zraftz/rafter-runtime.git?rev=21c1e85e47a8fc288365c5e0c475ee16daa73d17#21c1e85e47a8fc288365c5e0c475ee16daa73d17"
 dependencies = [
  "fs4",
  "rafter",

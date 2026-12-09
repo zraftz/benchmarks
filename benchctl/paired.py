@@ -87,7 +87,7 @@ def worker_smoke_scenarios(candidate_mode: str, hard_state: str) -> list[str]:
     scenarios = (["durable-kv", "leader-loss", "follower-catchup"]
                  if candidate_mode in ("messages", "pipeline")
                  else ["durable-kv"])
-    if candidate_mode == "pipeline" and hard_state == "wal":
+    if candidate_mode in ("messages", "pipeline") and hard_state == "wal":
         scenarios.append("snapshot-catchup")
     return scenarios
 
@@ -178,8 +178,9 @@ def prepare_builds_and_smokes(
                         flags.append("--combine-peer-proposals")
                     if args.candidate_durable_completion_priority:
                         flags.append("--durable-completion-priority")
-                    if scenario == "snapshot-catchup":
-                        flags.extend(["--snapshot-interval-entries", "8"])
+                    engines = "rafter"
+                if scenario == "snapshot-catchup":
+                    flags.extend(["--snapshot-interval-entries", "8"])
                     engines = "rafter"
                 subprocess.run(
                     [
@@ -287,13 +288,13 @@ def main() -> None:
     if not 0 <= args.prior_snapshot_interval_entries <= 1_000_000_000:
         raise ValueError("prior snapshot interval must be in 0..1000000000")
     if args.prior_snapshot_interval_entries and (
-        args.prior_mode != "pipeline" or args.prior_hard_state != "wal"
+        args.prior_mode not in ("messages", "pipeline") or args.prior_hard_state != "wal"
     ):
-        raise ValueError("prior snapshot compaction requires pipeline mode with WAL")
+        raise ValueError("prior snapshot compaction requires ordered application, message transport, and WAL")
     if any(snapshot_intervals) and (
-        args.candidate_mode != "pipeline" or args.candidate_hard_state != "wal"
+        args.candidate_mode not in ("messages", "pipeline") or args.candidate_hard_state != "wal"
     ):
-        raise ValueError("candidate snapshot compaction requires pipeline mode with WAL")
+        raise ValueError("candidate snapshot compaction requires ordered application, message transport, and WAL")
     if args.suite_kind == "reclamation-under-load" and (
         not snapshot_aware
         or not snapshot_intervals
@@ -311,8 +312,8 @@ def main() -> None:
         if (
             args.prior_hard_state != "wal"
             or args.candidate_hard_state != "wal"
-            or args.prior_mode != "pipeline"
-            or args.candidate_mode != "pipeline"
+            or args.prior_mode not in ("messages", "pipeline")
+            or args.candidate_mode != args.prior_mode
             or caps != [args.prior_peer_batch_size]
             or thresholds != [args.prior_max_speculative_proposals]
             or windows != [args.prior_max_inflight_appends]

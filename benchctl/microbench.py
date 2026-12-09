@@ -26,7 +26,7 @@ def run_microbench(mode: str, runs: int, output: Path | None = None) -> Path:
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8])
     directory.mkdir(parents=True, exist_ok=False)
     pins = json.loads((ROOT / "implementations.lock.json").read_text())
-    check_resolution(ROOT, pins["rafter"]["rev"])
+    check_resolution(ROOT, pins["rafter"])
     manifest = ROOT / "microbench/Cargo.toml"
     binaries = MODES[mode]
     provenance = {"schema": 1, "kind": "in-memory", "rafter": pins["rafter"],

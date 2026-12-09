@@ -1,6 +1,9 @@
 //! Rafter native durable stores + shared client/transport/application embedding.
 mod diagnostics;
 mod driver;
+mod log_retirement;
+#[cfg(feature = "peer-group-commit")]
+mod peer_batch;
 mod retirement;
 
 use anyhow::Result;
@@ -128,7 +131,7 @@ fn effects(node: Option<&Node>, outputs: Vec<Output>, ordered: bool) -> Result<V
     Ok(result)
 }
 #[cfg(feature = "peer-group-commit")]
-type PeerGate = rafter_runtime::PeerBatchGate;
+type PeerGate = peer_batch::PeerBatchGate;
 #[cfg(not(feature = "peer-group-commit"))]
 type PeerGate = ();
 
@@ -213,7 +216,7 @@ impl Engine for Rafter {
     fn peer_gate(&self, max_events: usize, max_bytes: usize) -> PeerGate {
         #[cfg(feature = "peer-group-commit")]
         {
-            self.node.ready().peer_batch_gate(max_events, max_bytes)
+            PeerGate::new(self.node.ready(), max_events, max_bytes)
         }
         #[cfg(not(feature = "peer-group-commit"))]
         {
@@ -437,7 +440,7 @@ async fn main() -> Result<()> {
     if config.ordered_apply && !cfg!(feature = "ordered-apply") {
         anyhow::bail!("ordered apply is unavailable in this build")
     }
-    if config.pipelined_durability && !cfg!(feature = "pipelined-durability") {
+    if config.pipelined_durability {
         anyhow::bail!("pipelined durability is unavailable in this build")
     }
     if config.pipelined_durability && (!config.ordered_apply || !config.peer_message_stream) {

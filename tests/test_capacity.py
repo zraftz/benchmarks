@@ -101,8 +101,8 @@ class CapacityCommandTests(unittest.TestCase):
             "10000,100000",
         )
         self.assertEqual(int(command[command.index("--runs") + 1]), RECLAMATION_LOAD_RUNS)
-        self.assertIn("--prior-durable-completion-priority", command)
-        self.assertIn("--candidate-durable-completion-priority", command)
+        self.assertEqual(command[command.index("--prior-mode") + 1], "messages")
+        self.assertEqual(command[command.index("--candidate-mode") + 1], "messages")
         self.assertIn("--qualify-machine", command)
         self.assertEqual(
             command[command.index("--suite-kind") + 1], "reclamation-under-load"

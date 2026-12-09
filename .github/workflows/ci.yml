@@ -51,7 +51,7 @@ jobs:
       - name: Prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y protobuf-compiler build-essential
+          sudo apt-get install -y protobuf-compiler build-essential strace
           toolchain="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
           rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
       - name: Rust formatting and lint
@@ -59,19 +59,21 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy --locked -p bench-common -p raft-bench-rafter --all-targets \
-            --features peer-group-commit,ordered-apply,pipelined-durability -- -D warnings
-      - name: Rafter WAL pipeline feature tests
+            --features wal-hard-state,peer-group-commit,ordered-apply -- -D warnings
+      - name: Rafter WAL feature tests
         run: |
           cargo test --locked -p raft-bench-rafter \
-            --features peer-group-commit,ordered-apply,pipelined-durability
+            --features wal-hard-state,peer-group-commit,ordered-apply
       - name: Locked build, tests, and receipt
         run: ./raft-bench build
       - name: Real adapter smoke and recovery checks
         run: ./scripts/smoke results/ci
-      - name: WAL pipeline snapshot catch-up and reclamation smoke
+      - name: WAL snapshot catch-up and reclamation smoke
         run: |
-          ./raft-bench build --rafter-hard-state wal --pipelined-durability
+          ./raft-bench build --rafter-hard-state wal --ordered-apply --peer-group-commit
           ./scripts/snapshot-smoke results/ci-snapshot
+      - name: Verify hard-state publication and fixed-suffix WAL reclamation
+        run: ./scripts/storage-checks results/ci-storage
       - name: Retain build logs and qualification evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -83,6 +85,7 @@ jobs:
             dist/rust-tests.log
             results/ci/
             results/ci-snapshot/
+            results/ci-storage/
           if-no-files-found: error
           retention-days: 14
 # Shared CI hosts qualify behavior and recovery, never absolute throughput.

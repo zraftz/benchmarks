@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Exercise replace and WAL publication, reopen, and physical WAL bounds.
+set -euo pipefail
+
+if (( $# != 1 )); then
+    printf 'usage: %s EVIDENCE_DIRECTORY\n' "$0" >&2
+    exit 2
+fi
+mkdir -- "$1"
+out=$(cd -- "$1" && pwd)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/rafter-storage-checks.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$(dirname "$0")/.."
+manifest=microbench/Cargo.toml
+cargo test --locked --manifest-path "$manifest" --no-default-features --bin bench-wal-reclamation \
+    | tee "$out/harness-tests.log"
+cargo build --locked --release --manifest-path "$manifest" --no-default-features \
+    --bin bench-wal-reclamation --bin bench-hard-state
+target=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "$manifest" |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+sha=$(python3 -c 'import json; print(json.load(open("implementations.lock.json"))["rafter"]["components"]["rafter-runtime"]["rev"])')
+for backend in replace wal; do
+    if [[ "$(uname -s)" == Linux ]]; then
+        trace="$out/$backend.strace"
+        strace -f -yy -e trace=write,fdatasync,fsync,rename,renameat,renameat2 \
+            -o "$trace" "$target/release/bench-hard-state" "$backend" 64 "$scratch" \
+            > "$out/$backend-hard-state.json"
+        python3 scripts/check-hard-state-syscalls "$backend" 64 "$trace" > "$out/$backend-syscalls.json"
+    else
+        "$target/release/bench-hard-state" "$backend" 64 "$scratch" > "$out/$backend-hard-state.json"
+    fi
+done
+for retained in 512 10000 100000; do
+    if [[ "$retained" == 512 ]]; then
+        batches=25
+        size=4096
+    else
+        batches=64
+        size=8
+    fi
+    receipt="$out/retained-$retained.json"
+    "$target/release/bench-wal-reclamation" "$retained" 3 "$batches" "$size" 64 "$sha" "$scratch" > "$receipt"
+    python3 scripts/check-wal-reclamation "$sha" "$receipt" > "$out/retained-$retained-summary.json"
+done

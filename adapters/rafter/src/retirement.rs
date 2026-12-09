@@ -1,7 +1,7 @@
 //! Bounded retired-log destruction and benchmark activity counters.
 
+use crate::log_retirement::{LogRetirementWorker, LogRetirementWorkerOptions};
 use rafter::RetiredLogEntries;
-use rafter_runtime::{LogRetirementWorker, LogRetirementWorkerOptions};
 
 const MAX_ENTRIES: usize = 262_144;
 const MAX_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
