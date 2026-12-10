@@ -2,6 +2,12 @@ name: Baseline benchmark
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: Machine to run the benchmark on
+        type: choice
+        options: [github-hosted, self-hosted]
+        default: github-hosted
+        required: true
       rafter_ref:
         description: 'Component JSON or compatible kernel ref; blank uses pins. Reclamation accepts only blank or an exact kernel SHA.'
         type: string
@@ -104,7 +110,7 @@ env:
 jobs:
   baseline:
     name: Selected Rafter baseline
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(inputs.runner == 'self-hosted' && '["self-hosted","linux"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,10 +125,16 @@ jobs:
           python-version: '3.11'
       - name: Prerequisites
         run: |
-          sudo apt-get update
-          sudo apt-get install -y protobuf-compiler build-essential iproute2 iputils-ping
+          printf 'Runner: %s (%s %s)\n\n' "$RUNNER_ENVIRONMENT" "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            sudo apt-get update
+            sudo apt-get install -y protobuf-compiler build-essential iproute2 iputils-ping
+          fi
           toolchain="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
           rustup toolchain install "$toolchain" --profile minimal
+          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
+            ./raft-bench doctor
+          fi
       - name: Select Rafter revision
         id: select
         env:
@@ -149,7 +161,7 @@ jobs:
           python3 - <<'PY'
           import json, os
           from pathlib import Path
-          Path('results/request.json').write_text(json.dumps({key: os.environ[key] for key in ('RAFTER_REF', 'RAFTER_HARD_STATE', 'SUITE', 'SCENARIO', 'PRIOR_REF', 'PRIOR_HARD_STATE', 'PRIOR_MODE', 'CANDIDATE_MODE', 'PRIOR_BATCH', 'CANDIDATE_BATCHES', 'PRIOR_INFLIGHT', 'CANDIDATE_INFLIGHT', 'PAIRED_RATES', 'PAIRED_DIAGNOSTIC_RATES', 'SNAPSHOT_INTERVALS', 'NETWORK_DELAYS', 'OPENRAFT_CONTROLS', 'HEADLINE_OPENRAFT_CONTROL', 'GITHUB_SHA')}, indent=2))
+          Path('results/request.json').write_text(json.dumps({key: os.environ[key] for key in ('RAFTER_REF', 'RAFTER_HARD_STATE', 'SUITE', 'SCENARIO', 'PRIOR_REF', 'PRIOR_HARD_STATE', 'PRIOR_MODE', 'CANDIDATE_MODE', 'PRIOR_BATCH', 'CANDIDATE_BATCHES', 'PRIOR_INFLIGHT', 'CANDIDATE_INFLIGHT', 'PAIRED_RATES', 'PAIRED_DIAGNOSTIC_RATES', 'SNAPSHOT_INTERVALS', 'NETWORK_DELAYS', 'OPENRAFT_CONTROLS', 'HEADLINE_OPENRAFT_CONTROL', 'GITHUB_SHA', 'RUNNER_ENVIRONMENT', 'RUNNER_OS', 'RUNNER_ARCH')}, indent=2))
           PY
           if [[ -n "$RAFTER_REF" && -z "$PRIOR_REF" && "$SUITE" != reclamation ]]; then
             ./raft-bench select-rafter "$RAFTER_REF" 2>&1 | tee results/selection.log
@@ -178,7 +190,7 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
               stream.write(f"revision={revision}\n")
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
-              stream.write(f"Rafter: `{revision}`\n\nSuite: {os.environ['SUITE']}\n\nRafter hard state: {hard_state}\n\nShared GitHub runner; compare all engines in the same run.\n")
+              stream.write(f"Rafter: `{revision}`\n\nSuite: {os.environ['SUITE']}\n\nRafter hard state: {hard_state}\n\nAll engines in the suite use the same runner.\n")
           PY
       - name: In-memory benchmarks
         if: ${{ inputs.prior_rafter_ref == '' && (inputs.suite == 'both' || inputs.suite == 'microbench' || inputs.suite == 'rafter-only') }}

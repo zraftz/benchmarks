@@ -86,13 +86,21 @@ workspaces validate and retain the exact graph.
 gh workflow run baseline.yml --repo zraftz/benchmarks -f suite=both
 ```
 
+Choose **self-hosted** in the **runner** field, or add `-f runner=self-hosted`
+to benchmark on a Linux runner with the `self-hosted` and `linux` labels and
+access to this repo. Install Git, `rustup`, `protoc`, and a C/C++ toolchain on the
+runner. The workflow sets up the pinned Go, Python, and Rust toolchains. Durable
+data goes under the runner's temporary directory, so put its work directory on
+the volume you want to measure. Paired runs with loopback delay also need
+`tc`, `ping`, and noninteractive sudo for `tc`.
+
 Download the `benchmarks-<run-id>` artifact. Open `results/microbench/report.html`
 and/or `results/baseline/report.html`. Raw measurements and source/build identity
 are alongside each report. Shared GitHub runners provide an initial reference;
 rerun all engines together when comparing changes.
 
 The baseline workflow's **reclamation** suite runs the predeclared same-code
-service comparison on the hosted runner. It binds the suite to the workflow SHA
+service comparison on the selected runner. It binds the suite to the workflow SHA
 and one exact Rafter SHA, and retains the report even when an objective fails:
 
 ```sh
@@ -102,10 +110,8 @@ gh workflow run baseline.yml --repo zraftz/benchmarks \
 
 For `reclamation`, `rafter_ref` must be blank or an exact kernel SHA; a full
 component manifest is supported by the ordinary and paired comparison paths.
-This hosted path deliberately does not claim the fixed-machine qualification.
-Its per-case pressure receipts remain visible, and performance is observational
-unless the recorded host evidence is suitable. Use `./raft-bench
-reclamation-load` on the fixed machine for the qualified result.
+The workflow reports observational results with per-case pressure receipts.
+Use `./raft-bench reclamation-load` for fixed-machine qualification.
 
 Selected runs also produce `results/summary/`:
 
