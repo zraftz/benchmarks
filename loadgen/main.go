@@ -25,7 +25,7 @@ type options struct {
 	rate                                                    float64
 	seed                                                    int64
 	operations                                              uint64
-	traceSlowest                                            bool
+	traceSlowest, traceQueue                                bool
 }
 type Event struct {
 	Command     Command `json:"command"`
@@ -110,6 +110,10 @@ func run(o options, nodes map[uint64]string) (map[string]any, []Event, error) {
 	results := make(chan *stats, o.concurrency)
 	var workers sync.WaitGroup
 	jobs := make(chan time.Time, o.concurrency)
+	var trace *clientQueueTrace
+	if o.traceQueue {
+		trace = startQueueTrace(start, jobs)
+	}
 	work := func(worker int) {
 		defer workers.Done()
 		c := newClient(nodes, &leader)
@@ -118,6 +122,12 @@ func run(o options, nodes map[uint64]string) (map[string]any, []Event, error) {
 		sequence := uint64(0)
 		s := stats{Seconds: map[int]*Second{}, TraceSlowest: o.traceSlowest}
 		do := func(scheduled time.Time) {
+			if trace != nil {
+				if o.rate == 0 {
+					trace.offered.Add(1)
+				}
+				trace.active.Add(1)
+			}
 			sequence++
 			kind := "put"
 			choice := rng.Intn(100)
@@ -138,6 +148,10 @@ func run(o options, nodes map[uint64]string) (map[string]any, []Event, error) {
 			actual := time.Now()
 			reply, attempts := c.execute(command, actual.Add(o.timeout))
 			event := Event{Command: command, ScheduledNS: scheduled.Sub(start).Nanoseconds(), StartNS: actual.Sub(start).Nanoseconds(), EndNS: time.Since(start).Nanoseconds(), Reply: reply, Attempts: attempts}
+			if trace != nil {
+				trace.completed.Add(1)
+				trace.active.Add(-1)
+			}
 			s.record(event, o.duration, o.history != "")
 		}
 		if o.rate > 0 {
@@ -171,6 +185,9 @@ func run(o options, nodes map[uint64]string) (map[string]any, []Event, error) {
 				time.Sleep(delay)
 			}
 			offered++
+			if trace != nil {
+				trace.offered.Add(1)
+			}
 			late := time.Since(scheduled)
 			dispatchLateness.Add(uint64(max64(int64(late), 1)))
 			// Already-overdue arrivals remain offered work. Do not pause the clock
@@ -179,6 +196,9 @@ func run(o options, nodes map[uint64]string) (map[string]any, []Event, error) {
 			case jobs <- scheduled:
 			default:
 				dropped++
+				if trace != nil {
+					trace.unsent.Add(1)
+				}
 			}
 		}
 		close(jobs)
@@ -186,6 +206,9 @@ func run(o options, nodes map[uint64]string) (map[string]any, []Event, error) {
 	workers.Wait()
 	close(results)
 	wall := time.Since(start)
+	if trace != nil {
+		close(trace.stop)
+	}
 	measure := o.duration
 	if o.operations > 0 && wall < measure {
 		measure = wall
@@ -251,6 +274,9 @@ func run(o options, nodes map[uint64]string) (map[string]any, []Event, error) {
 		"success_latency": total.Latency.Summary(), "all_dispatched_latency": total.AllLatency.Summary(), "worker_start_lateness": total.Lateness.Summary(), "scheduler_lateness": dispatchLateness.Summary(),
 		"worker_start_lateness_histogram": total.Lateness, "scheduler_lateness_histogram": dispatchLateness,
 		"success_histogram": total.Latency, "all_histogram": total.AllLatency, "seconds": seconds}
+	if trace != nil {
+		result["client_queue_trace"] = <-trace.result
+	}
 	return result, events, nil
 }
 func main() {
@@ -271,6 +297,7 @@ func main() {
 	flag.Int64Var(&o.seed, "seed", 1, "workload seed")
 	flag.Uint64Var(&o.operations, "operations", 0, "optional operation cap, useful for qualification")
 	flag.BoolVar(&o.traceSlowest, "trace-slowest-per-second", false, "retain timestamps for the slowest successful request per completion second")
+	flag.BoolVar(&o.traceQueue, "trace-client-queue", false, "retain 10 ms samples of client queue occupancy and work counters")
 	flag.Parse()
 	if o.session == "" || len(o.session) > 100 || o.duration <= 0 || o.duration > 24*time.Hour || o.timeout <= 0 || o.timeout > time.Minute || o.concurrency < 1 || o.concurrency > 1024 || o.payload < 1 || o.payload > 65536 || o.keyspace < 1 || math.IsNaN(o.rate) || math.IsInf(o.rate, 0) || len(o.namespace) > 200 || o.rate < 0 || o.rate > 1e7 || o.readPercent < 0 || o.casPercent < 0 || o.readPercent+o.casPercent > 100 {
 		fatal(fmt.Errorf("invalid options"))

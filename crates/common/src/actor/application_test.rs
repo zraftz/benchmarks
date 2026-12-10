@@ -135,6 +135,7 @@ fn peers_progress_during_ten_ms_apply_delay_but_client_waits_for_durable_complet
         tick_ms: 20,
         capacity: 4096,
         batch_size: 64,
+        proposal_batch_wait_us: 0,
         peer_batch_size: 1,
         diagnostics: false,
         ordered_apply: true,

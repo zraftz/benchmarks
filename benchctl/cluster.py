@@ -27,7 +27,8 @@ class Cluster:
                  application_checkpoint_bytes: int = DEFAULT_APPLICATION_CHECKPOINT_BYTES,
                  wal_reclamation_bytes: int = DEFAULT_WAL_RECLAMATION_BYTES,
                  background_checkpoint: bool = False,
-                 wal_retirement_budget_bytes: int | None = None):
+                 wal_retirement_budget_bytes: int | None = None,
+                 proposal_batch_wait_us: int = 0):
         self.implementation, self.command = implementation, command
         self.directory, self.data = directory, data
         self.processes: dict[int, subprocess.Popen] = {}
@@ -53,6 +54,7 @@ class Cluster:
                     "client": self.nodes[node], "peer": peers[node], "peers": peers,
                     "data_dir": str((data / f"node-{node}").resolve()),
                     "tick_ms": 20, "capacity": 4096, "batch_size": batch_size,
+                    "proposal_batch_wait_us": proposal_batch_wait_us,
                     "peer_batch_size": peer_batch_size, "diagnostics": diagnostics, "ordered_apply": ordered_apply,
                     "peer_message_stream": peer_message_stream, "pipelined_durability": pipelined_durability,
                     "max_speculative_proposals": max_speculative_proposals,

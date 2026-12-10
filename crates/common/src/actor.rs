@@ -30,6 +30,8 @@ const DIAGNOSTIC_METRICS: &[&str] = &[
     "journal_sync_ns",
     "journal_write_ns",
     "owner_client_queue_ns",
+    "proposal_batch_entries",
+    "proposal_batch_wait_ns",
     "owner_peer_queue_ns",
     "owner_persistence_blocked_ns",
     "owner_replication_ack_queue_ns",
@@ -405,7 +407,21 @@ impl<E: Engine> State<E> {
                     self.diagnostics.elapsed("owner_client_queue_ns", queued);
                     let mut commands = Vec::new();
                     self.client(request, reply, queued, &mut commands)?;
-                    self.collect_ready_clients(&rx, &mut deferred, &mut commands, false)?;
+                    let wait_until = (!commands.is_empty()
+                        && self.config.proposal_batch_wait_us > 0)
+                        .then(|| {
+                            next.min(
+                                Instant::now()
+                                    + Duration::from_micros(self.config.proposal_batch_wait_us),
+                            )
+                        });
+                    self.collect_ready_clients(
+                        &rx,
+                        &mut deferred,
+                        &mut commands,
+                        false,
+                        wait_until,
+                    )?;
                     if !commands.is_empty() {
                         let combined = if self.config.combine_peer_proposals {
                             self.take_ready_combinable_peers(&rx, &mut deferred)?
@@ -475,7 +491,7 @@ impl<E: Engine> State<E> {
         deferred: &mut VecDeque<Input>,
         commands: &mut Vec<Command>,
     ) -> Result<()> {
-        self.collect_ready_clients(rx, deferred, commands, true)
+        self.collect_ready_clients(rx, deferred, commands, true, None)
     }
     fn collect_ready_clients(
         &mut self,
@@ -483,15 +499,44 @@ impl<E: Engine> State<E> {
         deferred: &mut VecDeque<Input>,
         commands: &mut Vec<Command>,
         execute_only: bool,
+        wait_until: Option<Instant>,
     ) -> Result<()> {
+        // This counts command data before serialization. The entry cap also
+        // bounds fixed metadata and the worst-case JSON escaping expansion.
+        const COMMAND_BYTES_CAP: usize = 256 * 1024;
+        let mut bytes = 0;
+        if wait_until.is_some() {
+            bytes = commands.iter().map(command_data_bytes).sum();
+        }
         while commands.len() < self.config.batch_size {
-            let Some(input) = deferred.pop_front().or_else(|| rx.try_recv().ok()) else {
-                break;
-            };
+            let ready = deferred.pop_front().or_else(|| rx.try_recv().ok());
+            let input = ready.or_else(|| {
+                let remaining = wait_until?.checked_duration_since(Instant::now())?;
+                let started = self.diagnostics.start();
+                let input = rx.recv_timeout(remaining).ok();
+                self.diagnostics.elapsed("proposal_batch_wait_ns", started);
+                input
+            });
+            let Some(input) = input else { break };
             match input {
-                Input::Client(q, r, queued) if !execute_only || q.op == "execute" => {
+                Input::Client(q, r, queued)
+                    if (!execute_only && wait_until.is_none()) || q.op == "execute" =>
+                {
+                    let additional = if wait_until.is_some() {
+                        q.command.as_ref().map_or(0, command_data_bytes)
+                    } else {
+                        0
+                    };
+                    if bytes + additional > COMMAND_BYTES_CAP {
+                        deferred.push_front(Input::Client(q, r, queued));
+                        break;
+                    }
+                    let count = commands.len();
                     self.diagnostics.elapsed("owner_client_queue_ns", queued);
                     self.client(q, r, queued, commands)?;
+                    if commands.len() > count {
+                        bytes += additional;
+                    }
                 }
                 other => {
                     deferred.push_front(other);
@@ -801,4 +846,12 @@ impl<E: Engine> State<E> {
         }
         Ok(())
     }
+}
+
+fn command_data_bytes(command: &Command) -> usize {
+    command.client.len()
+        + command.kind.len()
+        + command.key.len()
+        + command.value.len()
+        + command.expected.as_ref().map_or(0, String::len)
 }

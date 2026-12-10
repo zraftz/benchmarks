@@ -227,6 +227,7 @@ impl Diagnostics {
         if !self.enabled {
             return;
         }
+        self.observe("proposal_batch_entries", commands.len() as u64);
         let now = Instant::now();
         let mut state = self.timelines.lock().unwrap();
         for command in commands {

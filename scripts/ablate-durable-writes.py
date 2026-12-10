@@ -70,6 +70,15 @@ PROFILES = {
         "duration": 40,
         "warmup": 8,
     },
+    "capacity-batching": {
+        "variants": {"ready-only": WAL_INLINE, "wait-100us": WAL_INLINE},
+        "repetitions": 2,
+        "rates": [0, 100, 1000, 3000, 5000, 8000],
+        "diagnostic_rates": [0, 100, 1000, 3000, 5000, 8000],
+        "duration": 20,
+        "warmup": 4,
+        "rotate_rates": True,
+    },
     "deferred-maintenance": {
         "variants": {
             "inline-maintenance": WAL_MESSAGES,
@@ -106,6 +115,7 @@ def profile_plan(profile: str) -> list[dict]:
                  for name, (engine, backend, _) in variants.items()],
         "runs": config["repetitions"],
         "rates": config["rates"],
+        "rotate_rates": config.get("rotate_rates", False),
         "diagnostic_arms": config.get("diagnostic_arms", list(variants)),
         "diagnostic_rates": config["diagnostic_rates"],
         "network_delays_ms": [0],
@@ -139,6 +149,11 @@ def profile_plan(profile: str) -> list[dict]:
                 options["require_application_checkpoint"] = False
             if options["diagnostics"]:
                 options.update(duration=60, warmup=10, trace_slowest_per_second=True)
+        if profile == "capacity-batching":
+            if case["arm"] == "wait-100us":
+                options["proposal_batch_wait_us"] = 100
+            if options["diagnostics"]:
+                options["trace_client_queue"] = True
         if profile == "deferred-maintenance":
             arm = case["arm"]
             options["snapshot_interval_entries"] = 100_000

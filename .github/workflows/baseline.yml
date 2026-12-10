@@ -15,7 +15,7 @@ on:
       suite:
         description: Benchmark suite
         type: choice
-        options: [both, durable, microbench, rafter-only, reclamation, write-path-ablation, wal-follow-ups, snapshot-tail, deferred-maintenance]
+        options: [both, durable, microbench, rafter-only, reclamation, write-path-ablation, wal-follow-ups, snapshot-tail, deferred-maintenance, capacity-batching]
         default: both
         required: true
       prior_hard_state:
@@ -103,7 +103,7 @@ jobs:
     concurrency:
       group: baseline-benchmark
       cancel-in-progress: false
-    if: ${{ inputs.suite != 'write-path-ablation' && inputs.suite != 'wal-follow-ups' && inputs.suite != 'snapshot-tail' && inputs.suite != 'deferred-maintenance' }}
+    if: ${{ inputs.suite != 'write-path-ablation' && inputs.suite != 'wal-follow-ups' && inputs.suite != 'snapshot-tail' && inputs.suite != 'deferred-maintenance' && inputs.suite != 'capacity-batching' }}
     name: Selected Rafter baseline
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -304,13 +304,13 @@ jobs:
     concurrency:
       group: write-path-ablation-${{ matrix.profile }}
       cancel-in-progress: false
-    if: ${{ inputs.suite == 'write-path-ablation' || inputs.suite == 'wal-follow-ups' || inputs.suite == 'snapshot-tail' || inputs.suite == 'deferred-maintenance' }}
+    if: ${{ inputs.suite == 'write-path-ablation' || inputs.suite == 'wal-follow-ups' || inputs.suite == 'snapshot-tail' || inputs.suite == 'deferred-maintenance' || inputs.suite == 'capacity-batching' }}
     name: Durable write benchmarks (${{ matrix.profile }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(inputs.suite == 'wal-follow-ups' && '["backend","capacity","maintenance"]' || (inputs.suite == 'snapshot-tail' && '["snapshot-tail"]' || (inputs.suite == 'deferred-maintenance' && '["deferred-maintenance"]' || '["short"]'))) }}
+        profile: ${{ fromJSON(inputs.suite == 'wal-follow-ups' && '["backend","capacity","maintenance"]' || (inputs.suite == 'snapshot-tail' && '["snapshot-tail"]' || (inputs.suite == 'deferred-maintenance' && '["deferred-maintenance"]' || (inputs.suite == 'capacity-batching' && '["capacity-batching"]' || '["short"]')))) }}
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

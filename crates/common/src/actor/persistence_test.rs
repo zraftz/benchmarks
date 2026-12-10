@@ -101,6 +101,7 @@ fn state(engine: PendingEngine, outbound: OutboundPeers) -> State<PendingEngine>
             tick_ms: 20,
             capacity: 16,
             batch_size: 8,
+            proposal_batch_wait_us: 0,
             peer_batch_size: 8,
             diagnostics: false,
             ordered_apply: false,

@@ -40,6 +40,8 @@ pub struct Config {
     pub capacity: usize,
     #[serde(default = "batch_size")]
     pub batch_size: usize,
+    #[serde(default)]
+    pub proposal_batch_wait_us: u64,
     #[serde(default = "peer_batch_size")]
     pub peer_batch_size: usize,
     #[serde(default)]
@@ -113,6 +115,12 @@ impl Config {
         {
             bail!("max_speculative_proposals requires pipelined durability")
         }
+        if self.proposal_batch_wait_us > 200
+            || (self.proposal_batch_wait_us > 0
+                && (implementation != "rafter" || self.pipelined_durability))
+        {
+            bail!("proposal batch wait must be at most 200 us and requires synchronous Rafter persistence");
+        }
         if implementation != "openraft" && self.openraft_async_flush {
             bail!("async OpenRaft flushing requires the OpenRaft adapter")
         }
@@ -171,6 +179,7 @@ impl Config {
                 "base plus deterministic node/term/campaign jitter"
             } else { "native randomized timeout" },
             "proposal_batch_entries": message_engine.then_some(self.batch_size),
+            "proposal_batch_wait_us": (implementation == "rafter").then_some(self.proposal_batch_wait_us),
             "append_batch_bytes": message_engine.then_some(APPEND_BYTES),
             "append_batch_entries": (!message_engine).then_some(self.batch_size),
             "max_inflight_appends": message_engine.then_some(self.max_inflight_appends),

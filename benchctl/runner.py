@@ -154,7 +154,8 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
         getattr(options, "application_checkpoint_bytes", DEFAULT_APPLICATION_CHECKPOINT_BYTES),
         getattr(options, "wal_reclamation_bytes", DEFAULT_WAL_RECLAMATION_BYTES),
         getattr(options, "background_checkpoint", False),
-        getattr(options, "wal_retirement_budget_bytes", None))
+        getattr(options, "wal_retirement_budget_bytes", None),
+        getattr(options, "proposal_batch_wait_us", 0))
     load = None
     try:
         cluster.start()
@@ -189,6 +190,8 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
             cas=options.cas_percent, namespace="bench", timeout=options.timeout)
         if getattr(options, "trace_slowest_per_second", False):
             args.append("--trace-slowest-per-second")
+        if getattr(options, "trace_client_queue", False):
+            args.append("--trace-client-queue")
         write_json(directory / "load-command.json", {"argv": args})
         with (directory / "load.log").open("xb") as output, (directory / "process-samples.jsonl").open("x") as samples:
             start = time.monotonic()

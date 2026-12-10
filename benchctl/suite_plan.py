@@ -45,7 +45,8 @@ def execution_plan(suite: dict) -> list[dict]:
             rates = suite["diagnostic_rates"] if diagnostic else suite["rates"]
             repeats = 1 if diagnostic else suite["runs"]
             for repeat in range(repeats):
-                for rate in rates:
+                ordered_rates = ordered_arms(rates, repeat) if suite.get("rotate_rates") and rates else rates
+                for rate in ordered_rates:
                     for position, arm in enumerate(ordered_arms(selected_arms, repeat), start=1):
                         label, engine, cap, binary_set, threshold, combine, window = arm[:7]
                         snapshot_interval = arm[7] if len(arm) == 8 else 0
