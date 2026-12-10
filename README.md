@@ -86,13 +86,15 @@ workspaces validate and retain the exact graph.
 gh workflow run baseline.yml --repo zraftz/benchmarks -f suite=both
 ```
 
-Choose **self-hosted** in the **runner** field, or add `-f runner=self-hosted`
-to benchmark on a Linux runner with the `self-hosted` and `linux` labels and
-access to this repo. Install Git, `rustup`, `protoc`, and a C/C++ toolchain on the
-runner. The workflow sets up the pinned Go, Python, and Rust toolchains. Durable
-data goes under the runner's temporary directory, so put its work directory on
-the volume you want to measure. Paired runs with loopback delay also need
-`tc`, `ping`, and noninteractive sudo for `tc`.
+For your own runner, choose `self-hosted` for Linux or `self-hosted-macos`
+for macOS. The machine needs access to this repo and the matching GitHub labels
+(`self-hosted` plus `linux` or `macOS`). Use `suite=runner-check` to see the
+machine, tool availability, and temporary volume before running a benchmark.
+
+Install Git, `rustup`, `protoc`, and a C/C++ toolchain on the runner. On macOS,
+put Python 3.11 or later on the runner service's PATH too. Durable data uses the
+runner's temporary directory. Nonzero loopback delay needs Linux, `tc`, `ping`,
+and noninteractive sudo for `tc`.
 
 Download the `benchmarks-<run-id>` artifact. Open `results/microbench/report.html`
 and/or `results/baseline/report.html`. Raw measurements and source/build identity
