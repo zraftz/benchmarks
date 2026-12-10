@@ -5,7 +5,7 @@ on:
       runner:
         description: Machine to run the benchmark on
         type: choice
-        options: [github-hosted, self-hosted]
+        options: [github-hosted, self-hosted, self-hosted-macos]
         default: github-hosted
         required: true
       rafter_ref:
@@ -21,7 +21,7 @@ on:
       suite:
         description: Benchmark suite
         type: choice
-        options: [both, durable, microbench, rafter-only, reclamation, write-path-ablation, wal-follow-ups, snapshot-tail, deferred-maintenance, capacity-batching, staged-raft-snapshot, append-window-capacity, maintenance-ready-work, ready-peer-batching, combined-profile, combined-stall-diagnostic, combined-capacity-check, combined-reopen-diagnostic, combined-reopen-ablation]
+        options: [both, runner-check, durable, microbench, rafter-only, reclamation, write-path-ablation, wal-follow-ups, snapshot-tail, deferred-maintenance, capacity-batching, staged-raft-snapshot, append-window-capacity, maintenance-ready-work, ready-peer-batching, combined-profile, combined-stall-diagnostic, combined-capacity-check, combined-reopen-diagnostic, combined-reopen-ablation]
         default: both
         required: true
       prior_hard_state:
@@ -105,13 +105,47 @@ env:
   RUST_BACKTRACE: '1'
   GOTOOLCHAIN: local
 jobs:
+  runner-check:
+    if: ${{ inputs.suite == 'runner-check' }}
+    name: Check benchmark runner
+    runs-on: >-
+      ${{ fromJSON(inputs.runner == 'self-hosted-macos' && '["self-hosted","macOS"]'
+      || inputs.runner == 'self-hosted' && '["self-hosted","linux"]'
+      || '["ubuntu-24.04"]') }}
+    timeout-minutes: 5
+    steps:
+      - name: Report runner and installed tools
+        run: |
+          {
+            printf 'Runner %s (%s %s)\n' "$RUNNER_ENVIRONMENT" "$RUNNER_OS" "$RUNNER_ARCH"
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              printf 'Mac model %s, macOS %s\n' "$(sysctl -n hw.model)" "$(sw_vers -productVersion)"
+              if xcode-select -p >/dev/null 2>&1; then
+                printf 'Xcode developer tools configured\n'
+              else
+                printf 'Xcode developer tools missing\n'
+              fi
+            fi
+            for tool in git rustup python3 go protoc cc; do
+              if command -v "$tool" >/dev/null; then
+                printf '%s available\n' "$tool"
+              else
+                printf '%s missing from PATH\n' "$tool"
+              fi
+            done
+            df -h "$RUNNER_TEMP"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
   baseline:
     concurrency:
       group: baseline-benchmark
       cancel-in-progress: false
-    if: ${{ inputs.suite != 'write-path-ablation' && inputs.suite != 'wal-follow-ups' && inputs.suite != 'snapshot-tail' && inputs.suite != 'deferred-maintenance' && inputs.suite != 'capacity-batching' && inputs.suite != 'staged-raft-snapshot' && inputs.suite != 'append-window-capacity' && inputs.suite != 'maintenance-ready-work' && inputs.suite != 'ready-peer-batching' && inputs.suite != 'combined-profile' && inputs.suite != 'combined-stall-diagnostic' && inputs.suite != 'combined-capacity-check' && inputs.suite != 'combined-reopen-diagnostic' && inputs.suite != 'combined-reopen-ablation' }}
+    if: ${{ inputs.suite != 'runner-check' && inputs.suite != 'write-path-ablation' && inputs.suite != 'wal-follow-ups' && inputs.suite != 'snapshot-tail' && inputs.suite != 'deferred-maintenance' && inputs.suite != 'capacity-batching' && inputs.suite != 'staged-raft-snapshot' && inputs.suite != 'append-window-capacity' && inputs.suite != 'maintenance-ready-work' && inputs.suite != 'ready-peer-batching' && inputs.suite != 'combined-profile' && inputs.suite != 'combined-stall-diagnostic' && inputs.suite != 'combined-capacity-check' && inputs.suite != 'combined-reopen-diagnostic' && inputs.suite != 'combined-reopen-ablation' }}
     name: Selected Rafter baseline
-    runs-on: ${{ fromJSON(inputs.runner == 'self-hosted' && '["self-hosted","linux"]' || '["ubuntu-24.04"]') }}
+    runs-on: >-
+      ${{ fromJSON(inputs.runner == 'self-hosted-macos' && '["self-hosted","macOS"]'
+      || inputs.runner == 'self-hosted' && '["self-hosted","linux"]'
+      || '["ubuntu-24.04"]') }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,6 +156,7 @@ jobs:
           go-version: '1.26.7'
           cache: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: ${{ inputs.runner != 'self-hosted-macos' }}
         with:
           python-version: '3.11'
       - name: Prerequisites
@@ -267,7 +302,7 @@ jobs:
           fi
           if [[ -n "$NETWORK_DELAYS" ]]; then
             flags+=(--network-delays-ms "$NETWORK_DELAYS")
-          elif [[ "$PRIOR_MODE" == messages || "$CANDIDATE_MODE" == messages ]]; then
+          elif [[ "$RUNNER_OS" == Linux && ( "$PRIOR_MODE" == messages || "$CANDIDATE_MODE" == messages ) ]]; then
             flags+=(--network-delays-ms "0,2")
           fi
           python3 -m benchctl.paired --prior "$PRIOR_REF" --candidate "$CANDIDATE_REF" --benchmark-sha "$GITHUB_SHA" --prior-hard-state "$PRIOR_HARD_STATE" --candidate-hard-state "$CANDIDATE_HARD_STATE" "${flags[@]}" \
@@ -318,7 +353,10 @@ jobs:
       cancel-in-progress: false
     if: ${{ inputs.suite == 'write-path-ablation' || inputs.suite == 'wal-follow-ups' || inputs.suite == 'snapshot-tail' || inputs.suite == 'deferred-maintenance' || inputs.suite == 'capacity-batching' || inputs.suite == 'staged-raft-snapshot' || inputs.suite == 'append-window-capacity' || inputs.suite == 'maintenance-ready-work' || inputs.suite == 'ready-peer-batching' || inputs.suite == 'combined-profile' || inputs.suite == 'combined-stall-diagnostic' || inputs.suite == 'combined-capacity-check' || inputs.suite == 'combined-reopen-diagnostic' || inputs.suite == 'combined-reopen-ablation' }}
     name: Durable write benchmarks (${{ matrix.profile }})
-    runs-on: ${{ fromJSON(inputs.runner == 'self-hosted' && '["self-hosted","linux"]' || '["ubuntu-24.04"]') }}
+    runs-on: >-
+      ${{ fromJSON(inputs.runner == 'self-hosted-macos' && '["self-hosted","macOS"]'
+      || inputs.runner == 'self-hosted' && '["self-hosted","linux"]'
+      || '["ubuntu-24.04"]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -333,6 +371,7 @@ jobs:
           go-version: '1.26.7'
           cache: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: ${{ inputs.runner != 'self-hosted-macos' }}
         with:
           python-version: '3.11'
       - name: Prerequisites
