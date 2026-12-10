@@ -1,0 +1,135 @@
+name: Final Raft comparison
+run-name: Final fixed-profile Raft comparison
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [perf/final-comparison-20261210]
+    paths:
+      - .github/workflows/final-comparison.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: final-raft-comparison
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  RUST_BACKTRACE: '1'
+  GOTOOLCHAIN: local
+
+jobs:
+  final-comparison:
+    name: Memory and durable comparisons on one host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.7'
+          cache: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.11'
+      - name: Install the pinned compiler and prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler build-essential iproute2 iputils-ping
+          toolchain="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
+          rustup toolchain install "$toolchain" --profile minimal
+      - name: Validate and retain the predeclared matrix
+        id: validate
+        run: |
+          python3 -m unittest discover -s tests -p 'test_final_comparison.py'
+          mkdir -p results "$RUNNER_TEMP/final-comparison-data"
+          python3 -m benchctl.final_comparison --plan-only > results/final-plan.json
+          cp implementations.lock.json results/implementations.lock.json
+      - name: Record the initial host and selected volume
+        run: |
+          ./raft-bench machine-profile --record-only \
+            --data-root "$RUNNER_TEMP/final-comparison-data" \
+            --output results/machine-before
+      - name: Compare all three in-memory implementations
+        run: |
+          ./raft-bench microbench --mode full --runs 9 --output results/final-memory
+          ./raft-bench verify results/final-memory
+      - name: Run all fixed-profile durable cases and recovery checks
+        if: ${{ !cancelled() && steps.validate.outcome == 'success' }}
+        run: |
+          python3 -m benchctl.final_comparison \
+            --output results/final-comparison \
+            --data-root "$RUNNER_TEMP/final-comparison-data"
+      - name: Record the final host and selected volume
+        if: ${{ !cancelled() && steps.validate.outcome == 'success' }}
+        run: |
+          ./raft-bench machine-profile --record-only \
+            --data-root "$RUNNER_TEMP/final-comparison-data" \
+            --output results/machine-after
+      - name: Write the report index and workflow summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import html
+          import os
+          from pathlib import Path
+          root = Path("results")
+          root.mkdir(exist_ok=True)
+          intro = (
+              "# Final fixed-profile Raft comparison\n\n"
+              "All comparisons run sequentially on one hosted Linux runner. "
+              "Exact pins and the predeclared matrix are retained in the artifact.\n\n"
+              "The in-memory report compares three libraries. The durable report "
+              "compares Rafter WAL, raft-rs, OpenRaft synchronous, and OpenRaft "
+              "asynchronous with retained logs. Rafter maintenance results are a "
+              "separate appendix. Snapshot-reference reuse is opt-in and enabled "
+              "for the Rafter durable binary.\n\n"
+              "Evidence/recovery verification and service qualification have "
+              "separate verdicts. A successful workflow does not imply that any "
+              "offered rate met the full service objective.\n\n"
+          )
+          summary = root / "final-comparison/final-comparison.md"
+          body = summary.read_text() if summary.is_file() else "Durable summary unavailable; inspect the retained logs.\n"
+          (root / "summary.md").write_text(intro + body)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+              stream.write(intro + body)
+          links = (
+              '<li><a href="final-memory/report.html">In-memory comparison</a></li>'
+              '<li><a href="final-comparison/final-comparison.html">Durable comparison and maintenance appendix</a></li>'
+              '<li><a href="final-plan.json">Predeclared matrix</a></li>'
+              '<li><a href="implementations.lock.json">Exact component versions</a></li>'
+          )
+          page = (
+              '<!doctype html><html lang="en"><meta charset="utf-8">'
+              '<meta name="viewport" content="width=device-width,initial-scale=1">'
+              '<title>Final Raft comparison</title>'
+              '<style>body{font:16px/1.6 system-ui;max-width:1100px;margin:40px auto;padding:0 24px}'
+              'pre{white-space:pre-wrap;font:14px/1.6 ui-monospace,monospace}a{color:#245ad0}</style>'
+              '<h1>Final Raft comparison</h1><ul>' + links + '</ul><pre>'
+              + html.escape(intro + body) + '</pre></html>'
+          )
+          (root / "index.html").write_text(page)
+          PY
+      - name: Retain complete reports and sealed evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: final-raft-comparison-${{ github.run_id }}
+          path: |
+            Cargo.lock
+            microbench/Cargo.lock
+            implementations.lock.json
+            dist/build.json
+            dist/rust-tests.log
+            results/
+          if-no-files-found: error
+          retention-days: 30
