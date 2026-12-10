@@ -91,6 +91,22 @@ pub trait Engine: Send + 'static {
     fn compact_snapshot(&mut self, _applied_index: u64, _payload: &[u8]) -> Result<()> {
         bail!("snapshot compaction is unsupported by this engine")
     }
+    fn start_snapshot_preparation(
+        &mut self,
+        _applied_index: u64,
+        _payload: Arc<Vec<u8>>,
+        _encode_elapsed: Option<u64>,
+        _diagnostics: &Diagnostics,
+    ) -> Result<()> {
+        bail!("staged snapshot compaction is unsupported by this engine")
+    }
+    /// Polls the single worker. A complete publication reports its boundary and payload size.
+    fn poll_snapshot_preparation(
+        &mut self,
+        _diagnostics: &Diagnostics,
+    ) -> Result<std::task::Poll<Option<(u64, u64)>>> {
+        Ok(std::task::Poll::Ready(None))
+    }
     fn committed_entries(&self, _after: u64, _count: usize, _bytes: usize) -> Result<Vec<Applied>> {
         bail!("ordered application is unsupported by this build")
     }
@@ -692,7 +708,11 @@ impl<E: Engine> State<E> {
                     "snapshot_compaction":{"interval_entries":self.config.snapshot_interval_entries,
                         "completed":self.snapshot_compactions,
                         "current_index":self.engine.snapshot_index(),
-                        "timing_scope":"Raft snapshot publication, WAL compaction, bounded retired-log handoff, snapshot pruning, and size-triggered atomic application-journal checkpointing; application snapshot encoding is reported separately as application_snapshot_encode_ns; excludes accepted background destruction",
+                        "timing_scope":if self.config.staged_raft_snapshot {
+                            "owner publication, WAL compaction, retired-log handoff, and snapshot pruning"
+                        } else {
+                            "Raft snapshot publication, WAL compaction, retired-log handoff, snapshot pruning, and application checkpoint scheduling"
+                        },
                         "total_ns":self.snapshot_compaction_total_ns,
                         "max_ns":self.snapshot_compaction_max_ns,
                         "buckets_log2":self.snapshot_compaction_buckets_log2,

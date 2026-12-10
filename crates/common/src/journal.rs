@@ -6,14 +6,17 @@ mod background;
 
 use crate::diagnostics::Diagnostics;
 use anyhow::{bail, Result};
-use background::{temporary_path, CheckpointWorker, Prepared, FINAL_TAIL_BYTES};
+use background::{
+    temporary_path, CheckpointWorker, PreparationFailure, Prepared, FINAL_TAIL_BYTES,
+};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, mpsc::TryRecvError},
+    sync::{atomic::Ordering, mpsc::TryRecvError, Arc},
 };
 
 const MAX_RECORD: usize = 64 * 1024 * 1024;
@@ -25,10 +28,13 @@ pub struct Journal {
     frame: Vec<u8>,
     poisoned: bool,
     durable_end: u64,
-    background: Option<CheckpointWorker>,
+    background: Option<Box<CheckpointWorker>>,
     checkpoint_started: u64,
     checkpoint_published: u64,
     checkpoint_abandoned: u64,
+    checkpoint_abandonment_reasons: BTreeMap<&'static str, u64>,
+    checkpoint_max_age_ns: u64,
+    checkpoint_skipped_pending: u64,
     pub diagnostics: Diagnostics,
     pub syncs: u64,
     pub bytes: u64,
@@ -106,6 +112,9 @@ impl Journal {
                 checkpoint_started: 0,
                 checkpoint_published: 0,
                 checkpoint_abandoned: 0,
+                checkpoint_abandonment_reasons: BTreeMap::new(),
+                checkpoint_max_age_ns: 0,
+                checkpoint_skipped_pending: 0,
                 diagnostics: Diagnostics::default(),
                 syncs: 0,
                 bytes: 0,
@@ -142,7 +151,12 @@ impl Journal {
         write_result?;
         self.diagnostics.elapsed("journal_write_ns", started);
         let started = self.diagnostics.start();
+        let preparing = self.diagnostics.raft_snapshot_preparing();
         self.file.sync_data()?;
+        if preparing {
+            self.diagnostics
+                .elapsed("journal_sync_during_raft_snapshot_preparation_ns", started);
+        }
         self.diagnostics.elapsed("journal_sync_ns", started);
         self.syncs += 1;
         self.bytes += frame_len as u64;
@@ -156,7 +170,7 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) fn start_checkpoint(&mut self, payload: Vec<u8>) -> Result<()> {
+    pub(crate) fn start_checkpoint(&mut self, payload: Arc<Vec<u8>>) -> Result<()> {
         self.poll_checkpoint()?;
         if self.background.is_none() {
             match CheckpointWorker::start(
@@ -166,13 +180,23 @@ impl Journal {
                 self.diagnostics.clone(),
             ) {
                 Ok(worker) => {
-                    self.background = Some(worker);
+                    self.background = Some(Box::new(worker));
                     self.checkpoint_started += 1;
                 }
-                Err(_) => self.checkpoint_abandoned += 1,
+                Err(_) => self.abandon_checkpoint("start_failed"),
             }
+        } else {
+            self.checkpoint_skipped_pending += 1;
         }
         Ok(())
+    }
+
+    fn abandon_checkpoint(&mut self, reason: &'static str) {
+        self.checkpoint_abandoned += 1;
+        *self
+            .checkpoint_abandonment_reasons
+            .entry(reason)
+            .or_default() += 1;
     }
 
     pub(crate) fn invalidate_checkpoint(&self) {
@@ -186,6 +210,12 @@ impl Journal {
             "started": self.checkpoint_started,
             "published": self.checkpoint_published,
             "abandoned": self.checkpoint_abandoned,
+            "abandonment_reasons": self.checkpoint_abandonment_reasons,
+            "skipped_pending": self.checkpoint_skipped_pending,
+            "max_candidate_age_ns": self.checkpoint_max_age_ns,
+            "pending_age_ns": self.background.as_ref()
+                .filter(|worker| worker.awaiting_preparation())
+                .map(|worker| worker.started_at.elapsed().as_nanos()).unwrap_or(0),
         })
     }
 
@@ -200,25 +230,46 @@ impl Journal {
             return Ok(());
         }
         let prepared = match worker.ready.try_recv() {
-            Ok(result) => result.ok(),
+            Ok(result) => result.map_err(|error| match error {
+                PreparationFailure::Cancelled => "superseded",
+                PreparationFailure::CopyBudget => "background_copy_budget",
+                PreparationFailure::Io => "background_io",
+            }),
             Err(TryRecvError::Empty) => {
                 self.background = Some(worker);
                 return Ok(());
             }
-            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Disconnected) => Err("worker_disconnected"),
         };
+        let age = worker
+            .started_at
+            .elapsed()
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64;
+        self.checkpoint_max_age_ns = self.checkpoint_max_age_ns.max(age);
+        self.diagnostics
+            .observe("journal_checkpoint_candidate_age_ns", age);
         let result = match prepared {
-            Some(prepared) if !worker.cancelled.load(Ordering::Acquire) => {
-                self.publish_prepared(prepared, CheckpointFailure::None)
+            Ok(prepared) if !worker.cancelled.load(Ordering::Acquire) => {
+                let started = self.diagnostics.start();
+                let result = self.publish_prepared(prepared, CheckpointFailure::None);
+                self.diagnostics
+                    .elapsed("journal_checkpoint_foreground_ns", started);
+                result
             }
-            _ => Ok(None),
+            Ok(_) => {
+                self.abandon_checkpoint("superseded");
+                Ok(None)
+            }
+            Err(reason) => {
+                self.abandon_checkpoint(reason);
+                Ok(None)
+            }
         };
         match result {
             Ok(files) => {
                 if files.is_some() {
                     self.checkpoint_published += 1;
-                } else {
-                    self.checkpoint_abandoned += 1;
                 }
                 worker.finish(files);
                 self.background = Some(worker);
@@ -241,22 +292,32 @@ impl Journal {
             bail!("application journal is poisoned");
         }
         let Some(final_bytes) = self.durable_end.checked_sub(prepared.copied_through) else {
+            self.abandon_checkpoint("durable_offset_regressed");
             return Ok(None);
         };
+        self.diagnostics
+            .observe("journal_checkpoint_final_tail_bytes", final_bytes);
         if final_bytes > FINAL_TAIL_BYTES {
+            self.abandon_checkpoint("final_tail_budget");
             return Ok(None);
         }
         if final_bytes != 0 {
             let started = self.diagnostics.start();
             if prepared.copy_through(self.durable_end).is_err() {
+                self.abandon_checkpoint("final_copy_io");
                 return Ok(None);
             }
+            self.diagnostics
+                .elapsed("journal_checkpoint_final_copy_ns", started);
             self.diagnostics
                 .elapsed("journal_checkpoint_write_ns", started);
             let started = self.diagnostics.start();
             if prepared.destination.sync_all().is_err() {
+                self.abandon_checkpoint("final_sync_io");
                 return Ok(None);
             }
+            self.diagnostics
+                .elapsed("journal_checkpoint_final_sync_ns", started);
             self.diagnostics
                 .elapsed("journal_checkpoint_sync_ns", started);
         }

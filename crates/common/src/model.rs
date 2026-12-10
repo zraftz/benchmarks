@@ -4,7 +4,7 @@
 use crate::journal::Journal;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, collections::BTreeMap, path::Path};
+use std::{cell::RefCell, collections::BTreeMap, path::Path, sync::Arc};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -73,7 +73,7 @@ pub struct ApplicationSnapshot {
 #[derive(Debug, PartialEq, Eq)]
 pub struct EncodedApplicationSnapshot {
     pub applied_index: u64,
-    pub payload: Vec<u8>,
+    pub payload: Arc<Vec<u8>>,
 }
 
 #[derive(Serialize)]
@@ -289,7 +289,7 @@ impl DurableModel {
         }
         Ok(EncodedApplicationSnapshot {
             applied_index: self.index,
-            payload,
+            payload: Arc::new(payload),
         })
     }
     pub(crate) fn recycle_snapshot_payload(&self, mut payload: Vec<u8>) {
@@ -322,7 +322,9 @@ impl DurableModel {
             return self.journal.start_checkpoint(snapshot.payload);
         }
         self.maintain_checkpoint_snapshot(&snapshot)?;
-        self.recycle_snapshot_payload(snapshot.payload);
+        if let Ok(payload) = Arc::try_unwrap(snapshot.payload) {
+            self.recycle_snapshot_payload(payload);
+        }
         Ok(())
     }
 
@@ -455,14 +457,14 @@ mod tests {
         let owned = source.snapshot();
         let encoded = source.encode_snapshot().unwrap();
         assert_eq!(encoded.applied_index, owned.applied_index);
-        assert_eq!(encoded.payload, owned.encode().unwrap());
-        let expected = encoded.payload.clone();
+        let expected = owned.encode().unwrap();
+        assert_eq!(encoded.payload.as_slice(), expected);
         let capacity = encoded.payload.capacity();
         let snapshot = ApplicationSnapshot::decode(&encoded.payload).unwrap();
-        source.recycle_snapshot_payload(encoded.payload);
+        source.recycle_snapshot_payload(Arc::try_unwrap(encoded.payload).unwrap());
         assert_eq!(source.snapshot_payload.borrow().capacity(), capacity);
         let repeated = source.encode_snapshot().unwrap();
-        assert_eq!(repeated.payload, expected);
+        assert_eq!(repeated.payload.as_slice(), expected);
         assert_eq!(repeated.payload.capacity(), capacity);
 
         let mut target = DurableModel::open(&target_path).unwrap();

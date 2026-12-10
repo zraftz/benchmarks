@@ -6,7 +6,7 @@ import (
 )
 
 const queueSampleInterval = 10 * time.Millisecond
-const queueSampleLimit = 12000
+const queueSampleLimit = 24000
 
 type queueSample struct {
 	ElapsedNS int64  `json:"elapsed_ns"`

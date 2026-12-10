@@ -28,7 +28,8 @@ class Cluster:
                  wal_reclamation_bytes: int = DEFAULT_WAL_RECLAMATION_BYTES,
                  background_checkpoint: bool = False,
                  wal_retirement_budget_bytes: int | None = None,
-                 proposal_batch_wait_us: int = 0):
+                 proposal_batch_wait_us: int = 0,
+                 staged_raft_snapshot: bool = False):
         self.implementation, self.command = implementation, command
         self.directory, self.data = directory, data
         self.processes: dict[int, subprocess.Popen] = {}
@@ -65,6 +66,7 @@ class Cluster:
                     "snapshot_interval_entries": snapshot_interval_entries,
                     "application_checkpoint_bytes": application_checkpoint_bytes,
                     "background_checkpoint": background_checkpoint,
+                    "staged_raft_snapshot": staged_raft_snapshot,
                     "wal_retirement_budget_bytes": wal_retirement_budget_bytes,
                     "wal_reclamation_bytes": wal_reclamation_bytes})
         finally:

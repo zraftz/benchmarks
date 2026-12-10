@@ -69,6 +69,8 @@ pub struct Config {
     #[serde(default)]
     pub background_checkpoint: bool,
     #[serde(default)]
+    pub staged_raft_snapshot: bool,
+    #[serde(default)]
     pub wal_retirement_budget_bytes: Option<u64>,
     #[serde(default = "wal_reclamation_bytes")]
     pub wal_reclamation_bytes: u64,
@@ -123,6 +125,11 @@ impl Config {
         }
         if implementation != "openraft" && self.openraft_async_flush {
             bail!("async OpenRaft flushing requires the OpenRaft adapter")
+        }
+        if self.staged_raft_snapshot
+            && (!self.background_checkpoint || self.wal_retirement_budget_bytes.is_none())
+        {
+            bail!("staged Raft snapshots require staged application checkpoints and deferred WAL cleanup");
         }
         if (self.background_checkpoint || self.wal_retirement_budget_bytes.is_some())
             && (implementation != "rafter" || self.snapshot_interval_entries == 0)
@@ -180,6 +187,7 @@ impl Config {
             } else { "native randomized timeout" },
             "proposal_batch_entries": message_engine.then_some(self.batch_size),
             "proposal_batch_wait_us": (implementation == "rafter").then_some(self.proposal_batch_wait_us),
+            "staged_raft_snapshot": (implementation == "rafter").then_some(self.staged_raft_snapshot),
             "append_batch_bytes": message_engine.then_some(APPEND_BYTES),
             "append_batch_entries": (!message_engine).then_some(self.batch_size),
             "max_inflight_appends": message_engine.then_some(self.max_inflight_appends),

@@ -5,8 +5,10 @@ mod log_retirement;
 #[cfg(feature = "peer-group-commit")]
 mod peer_batch;
 mod retirement;
+mod snapshot_worker;
 
 use anyhow::Result;
+use bench_common::diagnostics::Diagnostics;
 use bench_common::{
     actor::{Actor, Effect, Engine},
     model::{ApplicationSnapshot, Applied, Command, DurableModel},
@@ -18,6 +20,7 @@ use rafter::{
     SnapshotChunkRequest, SnapshotChunkSource, SnapshotGroupId,
 };
 use rafter_storage::SnapshotRetention;
+use std::{sync::Arc, task::Poll};
 mod storage;
 use storage::{Node, HARD_STATE_BACKEND};
 struct Rafter {
@@ -26,6 +29,7 @@ struct Rafter {
     snapshot_group: SnapshotGroupId,
     ordered_apply: bool,
     retirement: retirement::Retirement,
+    snapshot_worker: snapshot_worker::Worker,
     empty_appends: diagnostics::EmptyAppends,
     replication_windows: diagnostics::ReplicationWindows,
 }
@@ -136,6 +140,36 @@ type PeerGate = peer_batch::PeerBatchGate;
 type PeerGate = ();
 
 impl Rafter {
+    fn snapshot_descriptor(&self, applied_index: u64, payload: &[u8]) -> Result<RaftSnapshot> {
+        if self.node.pending() {
+            anyhow::bail!("cannot compact while persistence owns the Raft node")
+        }
+        if payload.len() as u64 > MAX_APPLICATION_SNAPSHOT_BYTES {
+            anyhow::bail!("application snapshot exceeds benchmark adapter bound")
+        }
+        let node = self.node.ready();
+        let applied = LogIndex(applied_index);
+        let term = node
+            .term_at_index(applied)
+            .ok_or_else(|| anyhow::anyhow!("snapshot boundary term is unavailable"))?;
+        let metadata = RaftSnapshotMetadata::new(
+            self.snapshot_group.clone(),
+            self.node_id,
+            applied,
+            term,
+            node.current_term(),
+            ApplicationSnapshotMetadata::new(
+                ApplicationSnapshotKind::new(APPLICATION_SNAPSHOT_KIND)?,
+                ApplicationSnapshotVersion::new(APPLICATION_SNAPSHOT_VERSION)?,
+            ),
+        )?;
+        Ok(RaftSnapshot::new(
+            metadata,
+            payload.len() as u64,
+            rafter_storage::crc32(payload),
+        ))
+    }
+
     fn translate_outputs(&mut self, outputs: Vec<Output>) -> Result<Vec<Effect>> {
         let installed_snapshot = outputs
             .iter()
@@ -247,33 +281,8 @@ impl Engine for Rafter {
         self.node.ready().snapshot_index().0
     }
     fn compact_snapshot(&mut self, applied_index: u64, payload: &[u8]) -> Result<()> {
-        if self.node.pending() {
-            anyhow::bail!("cannot compact while persistence owns the Raft node")
-        }
-        if payload.len() as u64 > MAX_APPLICATION_SNAPSHOT_BYTES {
-            anyhow::bail!("application snapshot exceeds benchmark adapter bound")
-        }
+        let snapshot = self.snapshot_descriptor(applied_index, payload)?;
         let node = self.node.ready_mut();
-        let applied = LogIndex(applied_index);
-        let term = node
-            .term_at_index(applied)
-            .ok_or_else(|| anyhow::anyhow!("snapshot boundary term is unavailable"))?;
-        let metadata = RaftSnapshotMetadata::new(
-            self.snapshot_group.clone(),
-            self.node_id,
-            applied,
-            term,
-            node.current_term(),
-            ApplicationSnapshotMetadata::new(
-                ApplicationSnapshotKind::new(APPLICATION_SNAPSHOT_KIND)?,
-                ApplicationSnapshotVersion::new(APPLICATION_SNAPSHOT_VERSION)?,
-            ),
-        )?;
-        let snapshot = RaftSnapshot::new(
-            metadata,
-            payload.len() as u64,
-            rafter_storage::crc32(payload),
-        );
         let source = BorrowedSnapshotPayload {
             snapshot: &snapshot,
             payload,
@@ -287,6 +296,46 @@ impl Engine for Rafter {
         self.observe_replication_windows();
         Ok(())
     }
+    fn start_snapshot_preparation(
+        &mut self,
+        applied_index: u64,
+        payload: Arc<Vec<u8>>,
+        encode_elapsed: Option<u64>,
+        diagnostics: &Diagnostics,
+    ) -> Result<()> {
+        let snapshot = self.snapshot_descriptor(applied_index, &payload)?;
+        let reservation = self
+            .node
+            .ready_mut()
+            .reserve_local_snapshot_file(snapshot, MAX_APPLICATION_SNAPSHOT_BYTES)?
+            .ok_or_else(|| anyhow::anyhow!("could not reserve a Raft snapshot preparation slot"))?;
+        self.snapshot_worker
+            .start(reservation, payload, encode_elapsed, diagnostics)
+    }
+
+    fn poll_snapshot_preparation(
+        &mut self,
+        diagnostics: &Diagnostics,
+    ) -> Result<Poll<Option<(u64, u64)>>> {
+        let ready = self
+            .snapshot_worker
+            .poll(self.node.ready_mut(), diagnostics)?;
+        let Poll::Ready(Some(snapshot_worker::Publication {
+            index,
+            bytes,
+            retired,
+        })) = ready
+        else {
+            return Ok(ready.map(|_| None));
+        };
+        self.retirement.retire(retired);
+        self.node
+            .ready_mut()
+            .prune_snapshot_files(SnapshotRetention::CurrentOnly)?;
+        self.observe_replication_windows();
+        Ok(Poll::Ready(Some((index, bytes))))
+    }
+
     fn committed_entries(&self, after: u64, count: usize, bytes: usize) -> Result<Vec<Applied>> {
         #[cfg(feature = "ordered-apply")]
         {
@@ -412,24 +461,29 @@ impl Engine for Rafter {
     }
     fn stats(&self) -> serde_json::Value {
         #[cfg(feature = "peer-group-commit")]
-        let persistence: serde_json::Value = self
-            .node
-            .native_counters()
-            .into_iter()
-            .map(|(name, m)| {
-                (
-                    name.to_owned(),
-                    serde_json::json!({"calls":m.calls,
+        let persistence: serde_json::Value = {
+            let mut native = self.node.native_counters();
+            self.snapshot_worker
+                .include_preparation_metrics(&mut native);
+            native
+                .into_iter()
+                .map(|(name, m)| {
+                    (
+                        name.to_owned(),
+                        serde_json::json!({"calls":m.calls,
                 "total_ns":m.total_ns,"max_ns":m.max_ns,"buckets_ns_log2":m.buckets}),
-                )
-            })
-            .collect();
+                    )
+                })
+                .collect()
+        };
         #[cfg(not(feature = "peer-group-commit"))]
         let persistence = serde_json::Value::Null;
         serde_json::json!({"term":self.node.current_term().0,
         "commit_index":self.node.ready().commit_index().0,"last_log_index":self.node.ready().last_log_index().0,
         "empty_appends_by_reason":self.empty_appends.snapshot(),"replication_windows":self.replication_windows.snapshot(),
         "persistence_pipeline":self.node.stats(),"log_retirement":self.retirement.stats(),
+        "snapshot_worker":self.snapshot_worker.stats(),
+        "wal_retirement":storage::retirement_status(self.node.ready()),
         "persistence_diagnostics":persistence,"peer_group_commit_available":cfg!(feature = "peer-group-commit"),
         "storage":"rafter native file stores","hard_state_backend":HARD_STATE_BACKEND,
         "election_ticks":ELECTION_TICKS,"election_jitter_ticks":ELECTION_TICKS})
@@ -503,6 +557,7 @@ async fn main() -> Result<()> {
             retirement,
             empty_appends: diagnostics::EmptyAppends::new(config.diagnostics),
             replication_windows: diagnostics::ReplicationWindows::new(config.diagnostics),
+            snapshot_worker: snapshot_worker::Worker::default(),
         },
         model,
         recovered_effects,

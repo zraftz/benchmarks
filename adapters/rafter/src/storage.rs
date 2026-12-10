@@ -50,3 +50,17 @@ pub fn open(
         Ok(NodeStores::open(directory)?)
     }
 }
+
+pub fn retirement_status(node: &Node) -> serde_json::Value {
+    #[cfg(feature = "wal-hard-state")]
+    if let Some(status) = node.log_store().retirement_status() {
+        return serde_json::json!({
+            "pending_bytes": status.pending_bytes,
+            "oldest_pending_ns": status.oldest_pending.as_nanos(),
+            "completed": status.completed,
+            "failures": status.failures,
+        });
+    }
+    let _ = node;
+    serde_json::Value::Null
+}

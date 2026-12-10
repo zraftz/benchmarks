@@ -13,6 +13,7 @@ use std::{
         mpsc, Arc,
     },
     thread::{self, JoinHandle},
+    time::Instant,
 };
 
 pub(super) const FINAL_TAIL_BYTES: u64 = 128 * 1024;
@@ -51,10 +52,24 @@ impl Prepared {
 }
 
 #[derive(Debug)]
+pub(super) enum PreparationFailure {
+    Cancelled,
+    CopyBudget,
+    Io,
+}
+
+impl From<io::Error> for PreparationFailure {
+    fn from(_: io::Error) -> Self {
+        Self::Io
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct CheckpointWorker {
     pub durable_end: Arc<AtomicU64>,
     pub cancelled: Arc<AtomicBool>,
-    pub ready: mpsc::Receiver<Result<Prepared>>,
+    pub ready: mpsc::Receiver<Result<Prepared, PreparationFailure>>,
+    pub started_at: Instant,
     close_files: Option<mpsc::Sender<(File, File)>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -62,7 +77,7 @@ pub(super) struct CheckpointWorker {
 impl CheckpointWorker {
     pub fn start(
         path: &Path,
-        payload: Vec<u8>,
+        payload: Arc<Vec<u8>>,
         start: u64,
         diagnostics: Diagnostics,
     ) -> Result<Self> {
@@ -78,6 +93,7 @@ impl CheckpointWorker {
         let (close_files, retired_files) = mpsc::channel();
         let worker_end = durable_end.clone();
         let worker_cancelled = cancelled.clone();
+        let started_at = Instant::now();
         let thread = thread::Builder::new()
             .name("benchmark-app-checkpoint".to_owned())
             .spawn(move || {
@@ -103,6 +119,7 @@ impl CheckpointWorker {
             durable_end,
             cancelled,
             ready,
+            started_at,
             close_files: Some(close_files),
             thread: Some(thread),
         })
@@ -141,7 +158,7 @@ fn prepare(
     durable_end: &AtomicU64,
     cancelled: &AtomicBool,
     diagnostics: &Diagnostics,
-) -> Result<Prepared> {
+) -> Result<Prepared, PreparationFailure> {
     let mut destination = OpenOptions::new()
         .create_new(true)
         .read(true)
@@ -162,20 +179,24 @@ fn prepare(
     // can make this candidate stale; the owner can discard it at its fence.
     for _ in 0..4 {
         if cancelled.load(Ordering::Acquire) {
-            bail!("application checkpoint superseded");
+            return Err(PreparationFailure::Cancelled);
         }
         let end = durable_end.load(Ordering::Acquire);
         if end.saturating_sub(start) > COPY_LIMIT {
-            bail!("application checkpoint copy budget exhausted");
+            return Err(PreparationFailure::CopyBudget);
         }
         if prepared.copied_through == end {
             break;
         }
-        prepared.copy_through(end)?;
+        prepared
+            .copy_through(end)
+            .map_err(|_| PreparationFailure::Io)?;
     }
+    diagnostics.elapsed("journal_checkpoint_background_write_ns", started);
     diagnostics.elapsed("journal_checkpoint_write_ns", started);
     let started = diagnostics.start();
     prepared.destination.sync_all()?;
+    diagnostics.elapsed("journal_checkpoint_background_sync_ns", started);
     diagnostics.elapsed("journal_checkpoint_sync_ns", started);
     Ok(prepared)
 }

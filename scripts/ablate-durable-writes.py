@@ -79,6 +79,18 @@ PROFILES = {
         "warmup": 4,
         "rotate_rates": True,
     },
+    "staged-raft-snapshot": {
+        "variants": {
+            "snapshots-off": WAL_MESSAGES,
+            "deferred-maintenance": WAL_MESSAGES,
+            "staged-raft-snapshot": WAL_MESSAGES,
+        },
+        "repetitions": 4,
+        "rates": [8000],
+        "diagnostic_rates": [8000],
+        "duration": 40,
+        "warmup": 8,
+    },
     "deferred-maintenance": {
         "variants": {
             "inline-maintenance": WAL_MESSAGES,
@@ -154,6 +166,24 @@ def profile_plan(profile: str) -> list[dict]:
                 options["proposal_batch_wait_us"] = 100
             if options["diagnostics"]:
                 options["trace_client_queue"] = True
+        if profile == "staged-raft-snapshot":
+            arm = case["arm"]
+            if arm != "snapshots-off":
+                options.update(
+                    snapshot_interval_entries=100_000,
+                    background_checkpoint=True,
+                    wal_retirement_budget_bytes=512 * 1024 ** 2,
+                    staged_raft_snapshot=arm == "staged-raft-snapshot",
+                    require_application_checkpoint=False,
+                )
+            if options["diagnostics"]:
+                options.update(
+                    duration=60 if arm == "snapshots-off" else 180,
+                    warmup=10,
+                    trace_client_queue=True,
+                    trace_slowest_per_second=True,
+                    sample_live_storage=True,
+                )
         if profile == "deferred-maintenance":
             arm = case["arm"]
             options["snapshot_interval_entries"] = 100_000
@@ -212,12 +242,24 @@ def main() -> None:
                 raise RuntimeError(str(verdict))
             if case["options"].get("background_checkpoint", False):
                 observed = json.loads((directory / "snapshot-after-scenario.json").read_text())
-                if not any(
-                    response["info"]["leader"]
-                    and response["info"]["application"]["checkpoint_worker"]["published"] > 0
-                    for response in observed.values()
-                ):
+                before = json.loads((directory / "before.json").read_text())
+                leader_id, leader = next(
+                    (node, response["info"])
+                    for node, response in observed.items()
+                    if response["info"]["leader"]
+                )
+                baseline = before[leader_id]["info"]
+                if (leader["application"]["checkpoint_worker"]["published"]
+                        <= baseline["application"]["checkpoint_worker"]["published"]):
                     raise RuntimeError("leader did not publish a staged application checkpoint")
+                if args.profile == "staged-raft-snapshot":
+                    wal = leader["engine"]["wal_retirement"]
+                    if wal["completed"] <= baseline["engine"]["wal_retirement"]["completed"]:
+                        raise RuntimeError("leader did not retire a WAL generation on the worker")
+                    if case["options"].get("staged_raft_snapshot", False):
+                        worker = leader["engine"]["snapshot_worker"]
+                        if worker["published"] <= baseline["engine"]["snapshot_worker"]["published"]:
+                            raise RuntimeError("leader did not publish a staged Raft snapshot")
             shutil.rmtree(data / name)
         except Exception as error:
             print(f"FAILED {name}: {error}", flush=True)

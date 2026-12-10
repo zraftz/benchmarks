@@ -155,7 +155,8 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
         getattr(options, "wal_reclamation_bytes", DEFAULT_WAL_RECLAMATION_BYTES),
         getattr(options, "background_checkpoint", False),
         getattr(options, "wal_retirement_budget_bytes", None),
-        getattr(options, "proposal_batch_wait_us", 0))
+        getattr(options, "proposal_batch_wait_us", 0),
+        getattr(options, "staged_raft_snapshot", False))
     load = None
     try:
         cluster.start()

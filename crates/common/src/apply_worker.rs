@@ -42,7 +42,7 @@ pub trait ApplicationStore: Send + 'static {
         let snapshot = self.snapshot()?;
         Ok(EncodedApplicationSnapshot {
             applied_index: snapshot.applied_index,
-            payload: snapshot.encode()?,
+            payload: Arc::new(snapshot.encode()?),
         })
     }
     fn maintain_snapshot(&mut self, _snapshot: EncodedApplicationSnapshot) -> Result<()> {
@@ -155,6 +155,7 @@ impl DurableApplication<Applied> for WorkerStore {
         let expected_index = entries.last().map_or(0, |entry| entry.index);
         let outcomes = {
             let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            let held = self.diagnostics.start();
             let outcomes = store.apply(entries).map_err(StoreError)?;
             if outcomes.len() != entries.len() {
                 return Err(StoreError(anyhow::anyhow!(
@@ -169,6 +170,9 @@ impl DurableApplication<Applied> for WorkerStore {
                     store.index()
                 )));
             }
+            drop(store);
+            self.diagnostics
+                .elapsed("application_store_apply_lock_held_ns", held);
             outcomes
         };
         self.diagnostics.application_durable(entries);
@@ -442,7 +446,12 @@ impl ApplyWorker {
             .store
             .lock()
             .map_err(|_| anyhow::anyhow!("application store lock poisoned"))?;
-        store.maintain_snapshot(snapshot)
+        let held = self.diagnostics.start();
+        let result = store.maintain_snapshot(snapshot);
+        drop(store);
+        self.diagnostics
+            .elapsed("application_store_checkpoint_lock_held_ns", held);
+        result
     }
 
     pub fn install_snapshot(&mut self, snapshot: ApplicationSnapshot) -> Result<()> {

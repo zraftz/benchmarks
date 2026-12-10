@@ -305,7 +305,7 @@ fn background_checkpoint_preserves_appends_after_capture() {
     let (mut journal, _) = Journal::open::<Vec<u64>>(&p).unwrap();
     journal.append(&vec![1u64]).unwrap();
     journal
-        .start_checkpoint(serde_json::to_vec(&vec![10u64]).unwrap())
+        .start_checkpoint(Arc::new(serde_json::to_vec(&vec![10u64]).unwrap()))
         .unwrap();
     journal.append(&vec![2u64]).unwrap();
     await_checkpoint(&mut journal);
@@ -323,7 +323,7 @@ fn invalidated_background_checkpoint_keeps_authoritative_journal() {
     let (mut journal, _) = Journal::open::<Vec<u64>>(&p).unwrap();
     journal.append(&vec![1u64]).unwrap();
     journal
-        .start_checkpoint(serde_json::to_vec(&vec![10u64]).unwrap())
+        .start_checkpoint(Arc::new(serde_json::to_vec(&vec![10u64]).unwrap()))
         .unwrap();
     journal.invalidate_checkpoint();
     journal.append(&vec![2u64]).unwrap();
@@ -346,7 +346,7 @@ fn background_publication_recovers_the_durable_tail_on_either_side_of_rename() {
         let (mut journal, _) = Journal::open::<Vec<u64>>(&p).unwrap();
         journal.append(&vec![1u64]).unwrap();
         journal
-            .start_checkpoint(serde_json::to_vec(&vec![10u64]).unwrap())
+            .start_checkpoint(Arc::new(serde_json::to_vec(&vec![10u64]).unwrap()))
             .unwrap();
         // Hold the ready candidate out of the owner poll so this append lands
         // on the old journal and must be included by the final copy.

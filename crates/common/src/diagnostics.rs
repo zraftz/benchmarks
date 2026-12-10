@@ -4,7 +4,10 @@ use crate::model::{Applied, Command};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 
@@ -146,6 +149,7 @@ pub struct Diagnostics {
     enabled: bool,
     metrics: Arc<Mutex<BTreeMap<String, Metric>>>,
     timelines: Arc<Mutex<TimelineState>>,
+    raft_snapshot_preparing: Arc<AtomicBool>,
 }
 impl Diagnostics {
     pub fn new(enabled: bool) -> Self {
@@ -159,6 +163,12 @@ impl Diagnostics {
     }
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+    pub fn raft_snapshot_activity(&self) -> Arc<AtomicBool> {
+        self.raft_snapshot_preparing.clone()
+    }
+    pub fn raft_snapshot_preparing(&self) -> bool {
+        self.enabled && self.raft_snapshot_preparing.load(Ordering::Acquire)
     }
     pub fn elapsed(&self, name: &str, start: Option<Instant>) {
         if let Some(start) = start {

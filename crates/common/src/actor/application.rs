@@ -85,6 +85,30 @@ impl<E: Engine> State<E> {
         if interval == 0 || self.engine.persistence_pending() {
             return Ok(());
         }
+        if self.config.staged_raft_snapshot {
+            let started = Instant::now();
+            match self.engine.poll_snapshot_preparation(&self.diagnostics)? {
+                std::task::Poll::Pending => return Ok(()),
+                std::task::Poll::Ready(Some((applied, payload_bytes))) => {
+                    let elapsed = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                    self.diagnostics
+                        .observe("raft_snapshot_foreground_ns", elapsed);
+                    if self.diagnostics.enabled() {
+                        eprintln!(
+                            "raft-snapshot-publication {}",
+                            serde_json::json!({
+                                "node": self.config.id,
+                                "applied_index": applied,
+                                "foreground_ns": elapsed,
+                            })
+                        );
+                    }
+                    self.observe_snapshot_compaction(payload_bytes, elapsed);
+                    return Ok(());
+                }
+                std::task::Poll::Ready(None) => {}
+            }
+        }
         let current = self.engine.snapshot_index();
         let Some(applied) = self.application.snapshot_index_if_idle() else {
             return Ok(());
@@ -112,6 +136,29 @@ impl<E: Engine> State<E> {
         {
             bail!("application snapshot boundary is ahead of committed or dispatched state")
         }
+        if self.config.staged_raft_snapshot {
+            let started = self.diagnostics.start();
+            if let Some(elapsed) = encode_elapsed {
+                self.diagnostics
+                    .observe("raft_snapshot_capture_encode_ns", elapsed);
+            }
+            self.engine.start_snapshot_preparation(
+                applied,
+                snapshot.payload.clone(),
+                encode_elapsed,
+                &self.diagnostics,
+            )?;
+            // The application journal already durably covers this boundary.
+            // Raft retains its existing recovery authority throughout preparation.
+            self.application.maintain_snapshot(snapshot)?;
+            self.diagnostics
+                .elapsed("raft_snapshot_capture_ns", started);
+            return Ok(());
+        }
+        if let Some(elapsed) = encode_elapsed {
+            self.diagnostics
+                .observe("application_snapshot_encode_ns", elapsed);
+        }
         let payload_bytes = snapshot.payload.len() as u64;
         let native_before =
             encode_started.map(|_| self.engine.stats()["persistence_diagnostics"].clone());
@@ -121,10 +168,6 @@ impl<E: Engine> State<E> {
         let raft_compaction_ns =
             encode_started.map(|_| started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
         self.application.maintain_snapshot(snapshot)?;
-        if let Some(elapsed) = encode_elapsed {
-            self.diagnostics
-                .observe("application_snapshot_encode_ns", elapsed);
-        }
         let elapsed = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         if let (Some(started_unix_ns), Some(encode_ns), Some(raft_ns), Some(native_before)) = (
             diagnostic_started_unix_ns,
@@ -158,6 +201,11 @@ impl<E: Engine> State<E> {
                 })
             );
         }
+        self.observe_snapshot_compaction(payload_bytes, elapsed);
+        Ok(())
+    }
+
+    fn observe_snapshot_compaction(&mut self, payload_bytes: u64, elapsed: u64) {
         self.snapshot_compactions = self.snapshot_compactions.saturating_add(1);
         self.snapshot_compaction_total_ns =
             self.snapshot_compaction_total_ns.saturating_add(elapsed);
@@ -166,7 +214,6 @@ impl<E: Engine> State<E> {
         self.snapshot_compaction_buckets_log2[bucket] =
             self.snapshot_compaction_buckets_log2[bucket].saturating_add(1);
         self.snapshot_payload_bytes = payload_bytes;
-        Ok(())
     }
 
     pub(super) fn drain_application(&mut self) -> Result<()> {
