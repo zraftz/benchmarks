@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import gzip
 import json
 import os
@@ -14,7 +15,9 @@ import tempfile
 import time
 
 TRACE_ROOT = Path("/sys/kernel/tracing")
-TRACE_LIMIT = 384 * 1024 ** 2
+RING_KIB_PER_CPU = 8192
+CAPTURE_LIMIT = 4
+SLOW_IO_NS = 30_000_000
 WRITES = ("write", "writev", "pwrite64", "pwritev", "pwritev2")
 SYNCS = ("fsync", "fdatasync")
 SCHEDULER = ("sched_switch", "sched_wakeup", "sched_wakeup_new")
@@ -84,39 +87,59 @@ def event_filters(tasks: dict, devices: list[tuple[int, int]]) -> dict[str, str]
     return filters
 
 
-def drain_trace(fd: int, output: Path, stop) -> tuple[int, int]:
-    written = discarded = 0
-    with gzip.open(output, "xb", compresslevel=1) as stream:
+def slowest_completed_call(logs, pids: set[int], start_ns: int, after_ns: int) -> dict | None:
+    slowest = None
+    longest = SLOW_IO_NS - 1
+    for log in logs:
+        while line := log.readline():
+            if not line.endswith(b"\n"):
+                log.seek(-len(line), os.SEEK_CUR)
+                break
+            if not line.startswith(b"durability-span "):
+                continue
+            span = json.loads(line.removeprefix(b"durability-span "))
+            begin, end = span["start_unix_ns"], span["end_unix_ns"]
+            if (span["process_id"] in pids and span["kind"].endswith(("_write", "_sync"))
+                    and begin >= start_ns and end > after_ns and end - begin > longest):
+                slowest, longest = span, end - begin
+    return slowest
+
+
+def retained_windows(snapshot: Path, spool: Path, output: Path, pids: set[int],
+                     start_ns: int, stop) -> list[dict]:
+    captures = {}
+    after_ns = start_ns
+    with ExitStack() as stack:
+        logs = [stack.enter_context(path.open("rb"))
+                for path in sorted((output / "cluster").glob("node-*-*.log"))]
+        for log in logs:
+            log.seek(0, os.SEEK_END)
+        print("ready", flush=True)
         while True:
-            ready, _, _ = select.select([fd, sys.stdin], [], [], 1)
-            if sys.stdin in ready:
+            finished = bool(select.select([sys.stdin], [], [], 0.025)[0])
+            if finished:
                 stop()
+            span = slowest_completed_call(logs, pids, start_ns, after_ns)
+            if span is not None or (finished and not captures):
+                duration = 0 if span is None else span["end_unix_ns"] - span["start_unix_ns"]
+                slot = min(range(CAPTURE_LIMIT), key=lambda i: captures.get(i, {}).get("duration_ns", -1))
+                if slot not in captures or duration > captures[slot]["duration_ns"]:
+                    before = clock_sample()
+                    snapshot.write_text("1")
+                    after = clock_sample()
+                    after_ns = before["unix_ns"]
+                    name = f"stall-kernel-{slot + 1}.trace.gz"
+                    with snapshot.open("rb") as source, gzip.open(spool / name, "wb", compresslevel=1) as saved:
+                        shutil.copyfileobj(source, saved, 256 * 1024)
+                    captures[slot] = {"file": name, "trigger": span, "duration_ns": duration,
+                                      "snapshot_before": before, "snapshot_after": after}
+            if finished:
                 break
-            if fd in ready:
-                try:
-                    chunk = os.read(fd, 256 * 1024)
-                except BlockingIOError:
-                    continue
-                retained = chunk[:max(0, TRACE_LIMIT - written)]
-                stream.write(retained)
-                written += len(retained)
-                discarded += len(chunk) - len(retained)
-        while select.select([fd], [], [], 0)[0]:
-            try:
-                chunk = os.read(fd, 256 * 1024)
-            except BlockingIOError:
-                break
-            if not chunk:
-                break
-            retained = chunk[:max(0, TRACE_LIMIT - written)]
-            stream.write(retained)
-            written += len(retained)
-            discarded += len(chunk) - len(retained)
-    return written, discarded
+    return sorted(captures.values(), key=lambda row: row["snapshot_before"]["monotonic_ns"])
 
 
 def collect(output: Path, data: Path, nodes: dict[int, int]) -> None:
-    result = {"schema": 1, "status": "unavailable", "enabled_events": [], "event_errors": {}}
+    result = {"schema": 2, "status": "unavailable", "enabled_events": [], "event_errors": {}}
     instance = TRACE_ROOT / "instances" / f"raft-bench-{os.getpid()}"
     ready = created = mounted = False
     try:
@@ -129,7 +152,7 @@ def collect(output: Path, data: Path, nodes: dict[int, int]) -> None:
         control = instance / "tracing_on"
         control.write_text("0")
         (instance / "trace_clock").write_text("mono")
-        (instance / "buffer_size_kb").write_text("4096")
+        (instance / "buffer_size_kb").write_text(str(RING_KIB_PER_CPU))
         result.update(tasks=replica_tasks(data, nodes), devices=trace_devices(data), clock="mono")
         for event, expression in event_filters(result["tasks"], result["devices"]).items():
             path = instance / "events" / event
@@ -143,25 +166,26 @@ def collect(output: Path, data: Path, nodes: dict[int, int]) -> None:
                 result["enabled_events"].append(event)
         if not result["enabled_events"]:
             raise RuntimeError("no tracepoints were available")
-        fd = os.open(instance / "trace_pipe", os.O_RDONLY | os.O_NONBLOCK)
-        try:
-            result["start_clock"] = clock_sample()
-            with tempfile.TemporaryDirectory(dir="/dev/shm", prefix="raft-bench-trace-") as spare:
-                spool = Path(spare) / "stall-kernel.trace.gz"
-                control.write_text("1")
-                ready = True
-                print("ready", flush=True)
-                written, discarded = drain_trace(fd, spool, lambda: control.write_text("0"))
-                result.update(end_clock=clock_sample(), bytes=written, discarded_bytes=discarded,
-                              spool="tmpfs")
-                shutil.copyfile(spool, output / spool.name)
-        finally:
-            os.close(fd)
+        snapshot = instance / "snapshot"
+        snapshot.write_text("1")
+        result["start_clock"] = clock_sample()
+        with tempfile.TemporaryDirectory(dir="/dev/shm", prefix="raft-bench-trace-") as spare:
+            spool = Path(spare)
+            control.write_text("1")
+            ready = True
+            captures = retained_windows(snapshot, spool, output, set(nodes.values()),
+                                        result["start_clock"]["unix_ns"],
+                                        lambda: control.write_text("0"))
+            result.update(end_clock=clock_sample(), captures=captures, spool="tmpfs",
+                          ring_kib_per_cpu=RING_KIB_PER_CPU, trigger_threshold_ns=SLOW_IO_NS)
+            for capture in captures:
+                name = capture["file"]
+                shutil.copyfile(spool / name, output / name)
         result["per_cpu"] = {
             path.parent.name: path.read_text() for path in (instance / "per_cpu").glob("cpu*/stats")
         }
         result["status"] = "captured"
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
         if isinstance(error, subprocess.CalledProcessError):
             result["stderr"] = error.stderr
@@ -221,7 +245,7 @@ class KernelStallTrace:
         if self.process is not None:
             self.process.stdin.close()
             self.process.stdout.close()
-            self.process.wait(timeout=15)
+            self.process.wait(timeout=45)
             self.process = None
 
     def __exit__(self, *exc) -> None:

@@ -102,6 +102,14 @@ PROFILES = {
         "warmup": 6,
         "rotate_rates": True,
     },
+    "combined-stall-diagnostic": {
+        "variants": {"snapshots-off": WAL_MESSAGES},
+        "repetitions": 1,
+        "rates": [1000],
+        "diagnostic_rates": [1000],
+        "duration": 32,
+        "warmup": 6,
+    },
     "ready-peer-batching": {
         "variants": {"peer-batch-1": WAL_MESSAGES, "peer-batch-4": WAL_MESSAGES},
         "repetitions": 2,
@@ -211,7 +219,7 @@ def profile_plan(profile: str) -> list[dict]:
                 options["require_application_checkpoint"] = False
             if options["diagnostics"]:
                 options.update(duration=60, warmup=10, trace_slowest_per_second=True)
-        if profile == "combined-profile":
+        if profile in ("combined-profile", "combined-stall-diagnostic"):
             options.update(COMBINED_SETTINGS)
             rate = options["rate"]
             active = case["arm"] == "intended-maintenance"
@@ -230,8 +238,10 @@ def profile_plan(profile: str) -> list[dict]:
                                require_application_checkpoint=False)
             if options["diagnostics"]:
                 stall_trace = not active and rate == 1000
-                options.update(duration=180 if stall_trace else 75, warmup=8,
-                               trace_client_queue=True, trace_slowest_per_second=True,
+                duration = 300 if profile == "combined-stall-diagnostic" else (180 if stall_trace else 75)
+                options.update(duration=duration, warmup=8,
+                               trace_client_queue=profile != "combined-stall-diagnostic",
+                               trace_slowest_per_second=True,
                                trace_durability_spans=True, kernel_stall_trace=stall_trace,
                                sample_live_storage=active)
         if profile in ("coordinated-preparation", "ready-work", "ready-peer-batching"):
@@ -355,7 +365,7 @@ def main() -> None:
             if verdict["status"] != "passed":
                 raise RuntimeError(str(verdict))
             if args.profile in ("append-window-capacity", "coordinated-preparation", "ready-work",
-                                "ready-peer-batching", "combined-profile"):
+                                "ready-peer-batching", "combined-profile", "combined-stall-diagnostic"):
                 after = json.loads((directory / "after-measurement-status.json").read_text())
                 for response in after.values():
                     settings = response["info"]["adapter_settings"]
@@ -379,6 +389,10 @@ def main() -> None:
                     cap = case["options"]["peer_batch_size"]
                     if any(size > cap for size in observed) or (cap > 1 and not any(size > 1 for size in observed)):
                         raise RuntimeError("leader ready peer batches did not exercise the requested cap")
+            if args.profile == "combined-stall-diagnostic" and case["options"]["diagnostics"]:
+                trace = json.loads((directory / "stall-kernel.json").read_text())
+                if trace["status"] != "captured" or not trace.get("captures"):
+                    raise RuntimeError(f"kernel trace was not retained: {trace.get('error')}")
             if case["options"].get("background_checkpoint", False):
                 observed = json.loads((directory / "snapshot-after-scenario.json").read_text())
                 before = json.loads((directory / "before.json").read_text())
