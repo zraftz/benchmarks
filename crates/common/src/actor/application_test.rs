@@ -151,6 +151,8 @@ fn peers_progress_during_ten_ms_apply_delay_but_client_waits_for_durable_complet
         application_checkpoint_bytes: 64 * 1024 * 1024,
         background_checkpoint: false,
         staged_raft_snapshot: false,
+        serialize_bulk_preparation: false,
+        trace_durability_spans: false,
         wal_retirement_budget_bytes: None,
         wal_reclamation_bytes: 64 * 1024 * 1024,
     };

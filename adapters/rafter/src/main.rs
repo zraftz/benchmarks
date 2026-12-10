@@ -8,7 +8,7 @@ mod retirement;
 mod snapshot_worker;
 
 use anyhow::Result;
-use bench_common::diagnostics::Diagnostics;
+use bench_common::diagnostics::{Diagnostics, DurabilityTrace};
 use bench_common::{
     actor::{Actor, Effect, Engine},
     model::{ApplicationSnapshot, Applied, Command, DurableModel},
@@ -30,9 +30,18 @@ struct Rafter {
     ordered_apply: bool,
     retirement: retirement::Retirement,
     snapshot_worker: snapshot_worker::Worker,
+    durability_trace: DurabilityTrace,
+    ready_combination: ReadyCombination,
     empty_appends: diagnostics::EmptyAppends,
     replication_windows: diagnostics::ReplicationWindows,
 }
+#[derive(Default, serde::Serialize)]
+struct ReadyCombination {
+    batches: u64,
+    proposals: u64,
+    acknowledgments: u64,
+}
+
 const APPLICATION_SNAPSHOT_KIND: &str = "raft-bench-durable-model";
 const APPLICATION_SNAPSHOT_VERSION: u16 = 1;
 const SNAPSHOT_CHUNK_BYTES: u64 = 64 * 1024;
@@ -140,6 +149,19 @@ type PeerGate = peer_batch::PeerBatchGate;
 type PeerGate = ();
 
 impl Rafter {
+    fn drive_combined(
+        &mut self,
+        inputs: Vec<Input>,
+        proposals: usize,
+        acknowledgments: usize,
+    ) -> Result<Vec<Effect>> {
+        let effects = self.drive(inputs)?;
+        self.ready_combination.batches += 1;
+        self.ready_combination.proposals += proposals as u64;
+        self.ready_combination.acknowledgments += acknowledgments as u64;
+        Ok(effects)
+    }
+
     fn snapshot_descriptor(&self, applied_index: u64, payload: &[u8]) -> Result<RaftSnapshot> {
         if self.node.pending() {
             anyhow::bail!("cannot compact while persistence owns the Raft node")
@@ -231,10 +253,14 @@ impl Engine for Rafter {
     type Peer = (NodeId, Message);
     type Gate = PeerGate;
     fn start(&mut self, diagnostics: bool) {
-        #[cfg(feature = "peer-group-commit")]
         rafter_storage::telemetry::set_enabled(diagnostics);
-        #[cfg(not(feature = "peer-group-commit"))]
-        let _ = diagnostics;
+        let trace = self.durability_trace;
+        if trace.enabled() {
+            rafter_storage::telemetry::trace_slow_wal_syncs(
+                bench_common::diagnostics::SLOW_SYNC,
+                move |at, elapsed| trace.report("wal_data_sync", at, elapsed),
+            );
+        }
         self.observe_replication_windows();
     }
     fn decode_peer(&self, from: u64, data: &[u8]) -> Result<Self::Peer> {
@@ -410,6 +436,8 @@ impl Engine for Rafter {
         peers: Vec<Self::Peer>,
         commands: Vec<Command>,
     ) -> Result<Vec<Effect>> {
+        let proposals = commands.len();
+        let acknowledgments = peers.len();
         let mut inputs = peers
             .into_iter()
             .map(|(from, message)| Input::Message { from, message })
@@ -424,7 +452,7 @@ impl Engine for Rafter {
                 })
                 .collect::<Result<Vec<_>>>()?,
         );
-        self.drive(inputs)
+        self.drive_combined(inputs, proposals, acknowledgments)
     }
 
     fn propose_and_peer_batch(
@@ -432,6 +460,8 @@ impl Engine for Rafter {
         commands: Vec<Command>,
         peers: Vec<Self::Peer>,
     ) -> Result<Vec<Effect>> {
+        let proposals = commands.len();
+        let acknowledgments = peers.len();
         let mut inputs = commands
             .into_iter()
             .map(|command| {
@@ -445,7 +475,7 @@ impl Engine for Rafter {
                 .into_iter()
                 .map(|(from, message)| Input::Message { from, message }),
         );
-        self.drive(inputs)
+        self.drive_combined(inputs, proposals, acknowledgments)
     }
 
     fn propose(&mut self, commands: Vec<Command>) -> Result<Vec<Effect>> {
@@ -483,6 +513,7 @@ impl Engine for Rafter {
         "empty_appends_by_reason":self.empty_appends.snapshot(),"replication_windows":self.replication_windows.snapshot(),
         "persistence_pipeline":self.node.stats(),"log_retirement":self.retirement.stats(),
         "snapshot_worker":self.snapshot_worker.stats(),
+        "ready_combination":self.ready_combination,
         "wal_retirement":storage::retirement_status(self.node.ready()),
         "persistence_diagnostics":persistence,"peer_group_commit_available":cfg!(feature = "peer-group-commit"),
         "storage":"rafter native file stores","hard_state_backend":HARD_STATE_BACKEND,
@@ -558,6 +589,11 @@ async fn main() -> Result<()> {
             empty_appends: diagnostics::EmptyAppends::new(config.diagnostics),
             replication_windows: diagnostics::ReplicationWindows::new(config.diagnostics),
             snapshot_worker: snapshot_worker::Worker::default(),
+            durability_trace: DurabilityTrace::new(
+                config.id,
+                config.diagnostics && config.trace_durability_spans,
+            ),
+            ready_combination: ReadyCombination::default(),
         },
         model,
         recovered_effects,

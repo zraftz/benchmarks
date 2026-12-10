@@ -11,6 +11,9 @@ use std::{
     time::Instant,
 };
 
+mod maintenance;
+pub use maintenance::{BulkPreparation, DurabilityTrace, SLOW_SYNC};
+
 pub const OPERATION_TIMELINE_SAMPLE_EVERY: u64 = 64;
 pub const OPERATION_TIMELINE_RETAINED: usize = 256;
 pub const OPERATION_TIMELINE_IN_FLIGHT: usize = 256;
@@ -150,6 +153,8 @@ pub struct Diagnostics {
     metrics: Arc<Mutex<BTreeMap<String, Metric>>>,
     timelines: Arc<Mutex<TimelineState>>,
     raft_snapshot_preparing: Arc<AtomicBool>,
+    bulk_preparation_permit: Option<Arc<Mutex<()>>>,
+    durability_trace: DurabilityTrace,
 }
 impl Diagnostics {
     pub fn new(enabled: bool) -> Self {
@@ -158,6 +163,35 @@ impl Diagnostics {
             ..Self::default()
         }
     }
+    pub fn for_replica(mut self, node: u64, serialize_preparation: bool, trace: bool) -> Self {
+        self.bulk_preparation_permit = serialize_preparation.then(|| Arc::new(Mutex::new(())));
+        self.durability_trace = DurabilityTrace::new(node, self.enabled && trace);
+        self
+    }
+
+    pub fn durability_trace(&self) -> DurabilityTrace {
+        self.durability_trace
+    }
+
+    /// The permit is acquired and released by the preparation worker.
+    pub fn prepare_bulk<T>(&self, kind: BulkPreparation, prepare: impl FnOnce() -> T) -> T {
+        let entered = self.start();
+        let permit = self.bulk_preparation_permit.as_ref().map(|permit| {
+            permit
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        self.elapsed(kind.permit_wait_metric(), entered);
+        let span = self.durability_trace.start();
+        let result = prepare();
+        let finished = span.map(|(start, clock)| (start, clock.elapsed()));
+        drop(permit);
+        if let Some((start, elapsed)) = finished {
+            self.durability_trace.report(kind.label(), start, elapsed);
+        }
+        result
+    }
+
     pub fn start(&self) -> Option<Instant> {
         self.enabled.then(Instant::now)
     }

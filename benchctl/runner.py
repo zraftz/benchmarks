@@ -157,7 +157,9 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
         getattr(options, "wal_retirement_budget_bytes", None),
         getattr(options, "proposal_batch_wait_us", 0),
         getattr(options, "staged_raft_snapshot", False),
-        getattr(options, "max_inflight_bytes", None))
+        getattr(options, "max_inflight_bytes", None),
+        getattr(options, "serialize_bulk_preparation", False),
+        getattr(options, "trace_durability_spans", False))
     load = None
     try:
         cluster.start()

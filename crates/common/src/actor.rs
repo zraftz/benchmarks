@@ -199,7 +199,11 @@ impl Actor {
         recovered: Vec<Effect>,
     ) -> Self {
         let client_slots = Arc::new(tokio::sync::Semaphore::new(config.client_capacity()));
-        let diagnostics = Diagnostics::new(config.diagnostics);
+        let diagnostics = Diagnostics::new(config.diagnostics).for_replica(
+            config.id,
+            config.serialize_bulk_preparation,
+            config.trace_durability_spans,
+        );
         for metric in DIAGNOSTIC_METRICS {
             diagnostics.declare(metric);
         }
@@ -586,11 +590,7 @@ impl<E: Engine> State<E> {
     ) -> Result<Option<ReadyPeers<E::Peer>>> {
         let mut bypassed = Vec::new();
         let (from, data, queued) = loop {
-            let Some(input) =
-                deferred
-                    .pop_front()
-                    .or_else(|| if prioritize { rx.try_recv().ok() } else { None })
-            else {
+            let Some(input) = deferred.pop_front().or_else(|| rx.try_recv().ok()) else {
                 Self::restore_deferred(deferred, bypassed);
                 return Ok(None);
             };

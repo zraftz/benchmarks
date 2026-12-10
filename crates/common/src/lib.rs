@@ -73,6 +73,10 @@ pub struct Config {
     #[serde(default)]
     pub staged_raft_snapshot: bool,
     #[serde(default)]
+    pub serialize_bulk_preparation: bool,
+    #[serde(default)]
+    pub trace_durability_spans: bool,
+    #[serde(default)]
     pub wal_retirement_budget_bytes: Option<u64>,
     #[serde(default = "wal_reclamation_bytes")]
     pub wal_reclamation_bytes: u64,
@@ -132,6 +136,17 @@ impl Config {
         }
         if implementation != "openraft" && self.openraft_async_flush {
             bail!("async OpenRaft flushing requires the OpenRaft adapter")
+        }
+        if self.serialize_bulk_preparation && !self.staged_raft_snapshot {
+            bail!("serialized preparation requires staged Raft and application snapshots");
+        }
+        if self.trace_durability_spans && (implementation != "rafter" || !self.diagnostics) {
+            bail!("durability spans require the Rafter adapter with diagnostics");
+        }
+        if self.combine_peer_proposals && (!self.ordered_apply || !self.peer_message_stream) {
+            bail!(
+                "ready peer/proposal combination requires ordered apply and peer message streaming"
+            );
         }
         if self.staged_raft_snapshot
             && (!self.background_checkpoint || self.wal_retirement_budget_bytes.is_none())
@@ -200,6 +215,8 @@ impl Config {
             "proposal_batch_entries": message_engine.then_some(self.batch_size),
             "proposal_batch_wait_us": (implementation == "rafter").then_some(self.proposal_batch_wait_us),
             "staged_raft_snapshot": (implementation == "rafter").then_some(self.staged_raft_snapshot),
+            "serialize_bulk_preparation": (implementation == "rafter").then_some(self.serialize_bulk_preparation),
+            "combine_peer_proposals": (implementation == "rafter").then_some(self.combine_peer_proposals),
             "append_batch_bytes": message_engine.then_some(APPEND_BYTES),
             "append_batch_entries": (!message_engine).then_some(self.batch_size),
             "max_inflight_appends": message_engine.then_some(self.max_inflight_appends),
@@ -240,7 +257,6 @@ impl Config {
             || c.max_speculative_proposals > 64
             || c.max_inflight_appends == 0
             || c.max_inflight_appends > 64
-            || (c.combine_peer_proposals && !c.pipelined_durability)
             || (c.durable_completion_priority && !c.pipelined_durability)
             || (c.durable_completion_priority && c.combine_peer_proposals)
             || (c.snapshot_interval_entries > 0 && (!c.ordered_apply || !c.peer_message_stream))
@@ -252,7 +268,7 @@ impl Config {
             || c.wal_reclamation_bytes == 0
             || c.wal_reclamation_bytes > 1024 * 1024 * 1024
         {
-            bail!("v1 requires voters 1,2,3, 20 ms ticks, capacity <= 65536, batch and inflight limits in 1..64, application checkpoint and WAL reclamation bytes in 1..1073741824, pipeline-only scheduling options, one mixed-input policy, and ordered application and the peer message stream for snapshot compaction");
+            bail!("v1 requires voters 1,2,3, 20 ms ticks, capacity <= 65536, batch and inflight limits in 1..64, application checkpoint and WAL reclamation bytes in 1..1073741824, compatible scheduling options and one mixed-input policy, and ordered application and the peer message stream for snapshot compaction");
         }
         if c.peers.get(&c.id) != Some(&c.peer) {
             bail!("own peer address does not match peers map");

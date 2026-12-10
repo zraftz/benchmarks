@@ -1,7 +1,7 @@
 //! One local preparation at a time, with preparation telemetry transferred to the owner.
 
 use anyhow::Result;
-use bench_common::diagnostics::Diagnostics;
+use bench_common::diagnostics::{BulkPreparation, Diagnostics};
 use rafter::RetiredLogEntries;
 use rafter_storage::{
     telemetry::{self, Metric},
@@ -81,11 +81,12 @@ impl Worker {
                 .spawn(move || {
                     diagnostics.elapsed("raft_snapshot_preparation_queue_ns", queued);
                     telemetry::set_enabled(diagnostics.enabled());
-                    let activity = diagnostics
-                        .enabled()
-                        .then(|| Activity::start(diagnostics.raft_snapshot_activity()));
-                    let prepared = reservation.prepare(&payload);
-                    drop(activity);
+                    let prepared = diagnostics.prepare_bulk(BulkPreparation::Raft, || {
+                        let _activity = diagnostics
+                            .enabled()
+                            .then(|| Activity::start(diagnostics.raft_snapshot_activity()));
+                        reservation.prepare(&payload)
+                    });
                     drop(payload);
                     let ready_at = diagnostics.start();
                     let timings = if diagnostics.enabled() {
@@ -157,7 +158,12 @@ impl Worker {
         let bytes = prepared.descriptor().application_payload_len;
         diagnostics.elapsed("raft_snapshot_ready_to_publish_ns", finished.ready_at);
         let publication = diagnostics.start();
+        let trace = diagnostics.durability_trace();
+        let span = trace.start();
         let retired = node.compact_log_with_prepared_snapshot_file(prepared)?;
+        if let Some((at, clock)) = span {
+            trace.report("raft_snapshot_publish_and_compact", at, clock.elapsed());
+        }
         diagnostics.elapsed("raft_snapshot_publish_and_compact_ns", publication);
         let Some(retired) = retired else {
             self.stale += 1;

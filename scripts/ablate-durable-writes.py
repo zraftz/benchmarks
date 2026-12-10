@@ -79,6 +79,28 @@ PROFILES = {
         "warmup": 4,
         "rotate_rates": True,
     },
+    "coordinated-preparation": {
+        "variants": {
+            "snapshots-off": WAL_MESSAGES,
+            "concurrent-preparation": WAL_MESSAGES,
+            "serialized-preparation": WAL_MESSAGES,
+        },
+        "repetitions": 3,
+        "rates": [1000, 8000],
+        "diagnostic_rates": [1000, 8000],
+        "duration": 32,
+        "warmup": 6,
+        "rotate_rates": True,
+    },
+    "ready-work": {
+        "variants": {"separate-ready": WAL_MESSAGES, "combine-ready": WAL_MESSAGES},
+        "repetitions": 3,
+        "rates": [1000, 3000, 8000],
+        "diagnostic_rates": [1000, 3000, 8000],
+        "duration": 22,
+        "warmup": 5,
+        "rotate_rates": True,
+    },
     "append-window-capacity": {
         "variants": {f"window-{size}": WAL_MESSAGES for size in (8, 16, 32)},
         "repetitions": 3,
@@ -170,6 +192,38 @@ def profile_plan(profile: str) -> list[dict]:
                 options["require_application_checkpoint"] = False
             if options["diagnostics"]:
                 options.update(duration=60, warmup=10, trace_slowest_per_second=True)
+        if profile in ("coordinated-preparation", "ready-work"):
+            options.update(max_inflight_bytes=4 * 1024 ** 2, proposal_batch_wait_us=0)
+            if options["diagnostics"]:
+                options.update(trace_client_queue=True, trace_durability_spans=True,
+                               trace_slowest_per_second=True)
+        if profile == "ready-work":
+            options["combine_peer_proposals"] = case["arm"] == "combine-ready"
+            if options["diagnostics"]:
+                options.update(duration=30, warmup=5)
+        if profile == "coordinated-preparation":
+            active = case["arm"] != "snapshots-off"
+            low_rate = options["rate"] == 1000
+            if active:
+                # Scale maintenance frequency for the lower load point. Both
+                # active arms use identical thresholds at each offered rate.
+                threshold = (8 if low_rate else 64) * 1024 ** 2
+                options.update(
+                    snapshot_interval_entries=12_000 if low_rate else 100_000,
+                    application_checkpoint_bytes=threshold,
+                    wal_reclamation_bytes=threshold,
+                    wal_retirement_budget_bytes=512 * 1024 ** 2,
+                    background_checkpoint=True,
+                    staged_raft_snapshot=True,
+                    serialize_bulk_preparation=case["arm"] == "serialized-preparation",
+                    require_application_checkpoint=False,
+                )
+            if options["diagnostics"]:
+                options.update(
+                    duration=(65 if low_rate else 120) if active else 40,
+                    warmup=8,
+                    sample_live_storage=True,
+                )
         if profile == "capacity-batching":
             if case["arm"] == "wait-100us":
                 options["proposal_batch_wait_us"] = 100
@@ -256,13 +310,21 @@ def main() -> None:
             verdict = verify(directory)
             if verdict["status"] != "passed":
                 raise RuntimeError(str(verdict))
-            if args.profile == "append-window-capacity":
+            if args.profile in ("append-window-capacity", "coordinated-preparation", "ready-work"):
                 after = json.loads((directory / "after-measurement-status.json").read_text())
                 for response in after.values():
                     settings = response["info"]["adapter_settings"]
                     for field in ("max_inflight_appends", "max_inflight_bytes"):
                         if settings[field] != case["options"][field]:
                             raise RuntimeError(f"runtime {field} differs from the requested window")
+            if args.profile == "ready-work" and case["options"]["rate"] == 8000:
+                before = json.loads((directory / "before.json").read_text())
+                node, leader = next((node, response["info"]) for node, response in after.items()
+                                    if response["info"]["leader"])
+                prior = before[node]["info"]["engine"]["ready_combination"]["batches"]
+                combined = leader["engine"]["ready_combination"]["batches"] - prior
+                if bool(combined) != case["options"]["combine_peer_proposals"]:
+                    raise RuntimeError("leader mixed-step activity differs from the requested policy")
             if case["options"].get("background_checkpoint", False):
                 observed = json.loads((directory / "snapshot-after-scenario.json").read_text())
                 before = json.loads((directory / "before.json").read_text())
@@ -275,7 +337,7 @@ def main() -> None:
                 if (leader["application"]["checkpoint_worker"]["published"]
                         <= baseline["application"]["checkpoint_worker"]["published"]):
                     raise RuntimeError("leader did not publish a staged application checkpoint")
-                if args.profile == "staged-raft-snapshot":
+                if args.profile in ("staged-raft-snapshot", "coordinated-preparation"):
                     wal = leader["engine"]["wal_retirement"]
                     if wal["completed"] <= baseline["engine"]["wal_retirement"]["completed"]:
                         raise RuntimeError("leader did not retire a WAL generation on the worker")

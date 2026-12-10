@@ -377,3 +377,42 @@ fn await_checkpoint(journal: &mut Journal) {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
+
+#[test]
+fn checkpoint_waiting_for_bulk_permit_keeps_the_captured_suffix() {
+    use crate::diagnostics::BulkPreparation;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let p = path();
+    let (mut journal, _) = Journal::open::<Vec<u64>>(&p).unwrap();
+    journal.diagnostics = Diagnostics::new(true).for_replica(1, true, false);
+    let diagnostics = journal.diagnostics.clone();
+    let (started, holding) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let snapshot_worker = thread::spawn(move || {
+        diagnostics.prepare_bulk(BulkPreparation::Raft, || {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+    });
+    holding.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    journal.append(&vec![1u64]).unwrap();
+    journal
+        .start_checkpoint(Arc::new(serde_json::to_vec(&vec![10u64]).unwrap()))
+        .unwrap();
+    journal.append(&vec![2u64]).unwrap();
+    assert!(matches!(
+        journal.background.as_ref().unwrap().ready.try_recv(),
+        Err(mpsc::TryRecvError::Empty),
+    ));
+    release.send(()).unwrap();
+    snapshot_worker.join().unwrap();
+
+    await_checkpoint(&mut journal);
+    assert_eq!(journal.checkpoint_published, 1);
+    drop(journal);
+    let (_, records) = Journal::open::<Vec<u64>>(&p).unwrap();
+    assert_eq!(records, vec![vec![10], vec![2]]);
+    std::fs::remove_file(p).unwrap();
+}

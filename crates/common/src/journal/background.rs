@@ -1,7 +1,7 @@
 //! Prepare an ordinary snapshot frame and copy only the durable journal tail.
 
 use super::{crc32, MAX_RECORD};
-use crate::diagnostics::Diagnostics;
+use crate::diagnostics::{BulkPreparation, Diagnostics};
 use anyhow::{bail, Result};
 use std::{
     ffi::OsString,
@@ -97,15 +97,20 @@ impl CheckpointWorker {
         let thread = thread::Builder::new()
             .name("benchmark-app-checkpoint".to_owned())
             .spawn(move || {
-                let result = prepare(
-                    &path,
-                    source,
-                    &payload,
-                    start,
-                    &worker_end,
-                    &worker_cancelled,
-                    &diagnostics,
-                );
+                let result = diagnostics.prepare_bulk(BulkPreparation::Application, || {
+                    if worker_cancelled.load(Ordering::Acquire) {
+                        return Err(PreparationFailure::Cancelled);
+                    }
+                    prepare(
+                        &path,
+                        source,
+                        &payload,
+                        start,
+                        &worker_end,
+                        &worker_cancelled,
+                        &diagnostics,
+                    )
+                });
                 drop(payload);
                 if ready_sender.send(result).is_ok() {
                     if let Ok(files) = retired_files.recv() {

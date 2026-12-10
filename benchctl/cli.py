@@ -171,8 +171,10 @@ def run(options) -> None:
         if implementations != ["rafter"]:
             raise ValueError("pipelined durability requires --implementations rafter")
         options.ordered_apply = options.peer_message_stream = True
-    if options.combine_peer_proposals and not options.pipelined_durability:
-        raise ValueError("combined peer/proposal steps require --pipelined-durability")
+    if options.combine_peer_proposals and (
+        implementations != ["rafter"] or not options.ordered_apply or not options.peer_message_stream
+    ):
+        raise ValueError("combined peer/proposal steps require Rafter with ordered apply and peer message streaming")
     if options.durable_completion_priority and not options.pipelined_durability:
         raise ValueError("durable completion priority requires --pipelined-durability")
     if options.durable_completion_priority and options.combine_peer_proposals:

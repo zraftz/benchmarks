@@ -205,6 +205,8 @@ fn combining_state(
             application_checkpoint_bytes: 64 * 1024 * 1024,
             background_checkpoint: false,
             staged_raft_snapshot: false,
+            serialize_bulk_preparation: false,
+            trace_durability_spans: false,
             wal_retirement_budget_bytes: None,
             wal_reclamation_bytes: 64 * 1024 * 1024,
         },
@@ -356,6 +358,27 @@ fn same_turn_ready_write_and_following_ack_preserve_order_in_one_engine_step() {
     std::fs::remove_file(path).unwrap();
 }
 
+#[test]
+fn full_proposal_batch_can_take_the_next_ready_ack() {
+    let path = std::env::temp_dir().join(format!("mixed-full-batch-{}", std::process::id()));
+    let (combined, observed) = mpsc::channel();
+    let mut state = combining_state(&path, combined);
+    state.config.batch_size = 1;
+    let (tx, rx) = mpsc::sync_channel(8);
+    tx.send(write("first")).unwrap();
+    tx.send(peer(7)).unwrap();
+    drop(tx);
+
+    state.run(rx).unwrap();
+    let (peer_first, peers, commands) = observed.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(!peer_first);
+    assert_eq!(peers, vec![7]);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].key, "first");
+    drop(state);
+    std::fs::remove_file(path).unwrap();
+}
+
 struct PriorityEngine {
     observed: mpsc::Sender<&'static str>,
 }
@@ -428,6 +451,8 @@ fn priority_state(
             application_checkpoint_bytes: 64 * 1024 * 1024,
             background_checkpoint: false,
             staged_raft_snapshot: false,
+            serialize_bulk_preparation: false,
+            trace_durability_spans: false,
             wal_retirement_budget_bytes: None,
             wal_reclamation_bytes: 64 * 1024 * 1024,
         },

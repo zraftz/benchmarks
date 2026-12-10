@@ -117,6 +117,8 @@ fn state(engine: PendingEngine, outbound: OutboundPeers) -> State<PendingEngine>
             application_checkpoint_bytes: 64 * 1024 * 1024,
             background_checkpoint: false,
             staged_raft_snapshot: false,
+            serialize_bulk_preparation: false,
+            trace_durability_spans: false,
             wal_retirement_budget_bytes: None,
             wal_reclamation_bytes: 64 * 1024 * 1024,
         },

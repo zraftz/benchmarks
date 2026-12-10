@@ -30,7 +30,9 @@ class Cluster:
                  wal_retirement_budget_bytes: int | None = None,
                  proposal_batch_wait_us: int = 0,
                  staged_raft_snapshot: bool = False,
-                 max_inflight_bytes: int | None = None):
+                 max_inflight_bytes: int | None = None,
+                 serialize_bulk_preparation: bool = False,
+                 trace_durability_spans: bool = False):
         self.implementation, self.command = implementation, command
         self.directory, self.data = directory, data
         self.processes: dict[int, subprocess.Popen] = {}
@@ -69,6 +71,8 @@ class Cluster:
                     "application_checkpoint_bytes": application_checkpoint_bytes,
                     "background_checkpoint": background_checkpoint,
                     "staged_raft_snapshot": staged_raft_snapshot,
+                    "serialize_bulk_preparation": serialize_bulk_preparation,
+                    "trace_durability_spans": trace_durability_spans,
                     "wal_retirement_budget_bytes": wal_retirement_budget_bytes,
                     "wal_reclamation_bytes": wal_reclamation_bytes})
         finally:
