@@ -13,7 +13,8 @@ IMPLEMENTATIONS = ("rafter", "raft-rs", "openraft")
 PUBLIC_APPLICATION_WORKER = "bench-common/ApplicationWorker"
 
 
-def build(rafter_hard_state: str = "replace", peer_group_commit: bool = False, ordered_apply: bool = False, pipelined_durability: bool = False) -> None:
+def build(rafter_hard_state: str = "replace", peer_group_commit: bool = False, ordered_apply: bool = False,
+          pipelined_durability: bool = False, *, reuse_published_snapshot: bool = False) -> None:
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     # A failed rebuild must never leave an earlier receipt usable.
@@ -27,6 +28,10 @@ def build(rafter_hard_state: str = "replace", peer_group_commit: bool = False, o
         selected.append("raft-bench-rafter/peer-group-commit")
     if ordered_apply:
         selected.append("raft-bench-rafter/ordered-apply")
+    if reuse_published_snapshot:
+        if rafter_hard_state != "wal":
+            raise ValueError("published snapshot reuse requires the shared WAL")
+        selected.append("raft-bench-rafter/reuse-published-snapshot")
     features = ["--features", ",".join(selected)] if selected else []
     if not (ROOT / "Cargo.lock").is_file():
         raise RuntimeError("Cargo.lock is missing; restore the checked-in lockfile before building")
@@ -55,6 +60,7 @@ def build(rafter_hard_state: str = "replace", peer_group_commit: bool = False, o
         "schema": 1, "pipelined_durability": pipelined_durability, "peer_group_commit": peer_group_commit, "ordered_apply": ordered_apply,
         "rafter_application_worker": PUBLIC_APPLICATION_WORKER if ordered_apply else None,
         "rafter_hard_state_backend": rafter_hard_state, "source_digest": source_digest(), "implementations": pins,
+        "reuse_published_snapshot": reuse_published_snapshot,
         "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "rust_tests_passed": True,
         "rustc": capture(["rustc", "-Vv"]), "cargo": capture(["cargo", "-V"]),
         "go": capture(["go", "version"]), "protoc": capture(["protoc", "--version"]),

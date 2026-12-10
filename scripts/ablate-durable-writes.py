@@ -16,7 +16,7 @@ from benchctl.runner import run_case
 from benchctl.suite_plan import execution_plan, load_window_plan, mode_flags
 
 
-COMBINED_QUALIFICATION_PROFILES = ("combined-profile", "combined-capacity-check")
+COMBINED_QUALIFICATION_PROFILES = ("combined-profile", "combined-capacity-check", "combined-reopen-ablation")
 FROZEN_PROFILES = (
     *COMBINED_QUALIFICATION_PROFILES, "combined-stall-diagnostic", "combined-reopen-diagnostic",
 )
@@ -113,6 +113,20 @@ PROFILES = {
         "repetitions": 3,
         "rates": [3000, 4000],
         "diagnostic_rates": [4000],
+        "duration": 32,
+        "warmup": 6,
+        "rotate_rates": True,
+    },
+    "combined-reopen-ablation": {
+        "variants": {
+            "snapshots-off": WAL_MESSAGES,
+            "reopen": WAL_MESSAGES,
+            "reuse-publication": ("rafter", "wal-publication", "messages"),
+        },
+        "repetitions": 3,
+        "rates": [3000, 4000],
+        "diagnostic_rates": [4000],
+        "diagnostic_arms": ["reopen", "reuse-publication"],
         "duration": 32,
         "warmup": 6,
         "rotate_rates": True,
@@ -218,10 +232,10 @@ def profile_plan(profile: str) -> list[dict]:
         "candidate_durable_completion_priority": False,
     }
     plan = execution_plan(suite)
-    if profile == "combined-capacity-check":
-        # The 3,000-rate reference uses the intended maintenance profile.
+    if profile in ("combined-capacity-check", "combined-reopen-ablation"):
+        # At 3,000, only maintenance arms participate in the regression check.
         plan = [case for case in plan
-                if case["options"]["rate"] != 3000 or case["arm"] == "intended-maintenance"]
+                if case["options"]["rate"] != 3000 or case["arm"] != "snapshots-off"]
     for case in plan:
         engine, _, mode = variants[case["arm"]]
         options = case["options"]
@@ -249,7 +263,7 @@ def profile_plan(profile: str) -> list[dict]:
         if profile in FROZEN_PROFILES:
             options.update(COMBINED_SETTINGS)
             rate = options["rate"]
-            active = case["arm"] == "intended-maintenance"
+            active = case["arm"] != "snapshots-off"
             if active:
                 # Preserve repeated maintenance at lower rates with the same
                 # thresholds for every repetition of that offered rate.
@@ -364,7 +378,9 @@ def main() -> None:
                   for backend in sorted({variant[1] for variant in variants.values()})}
     receipts = {}
     for backend, destination in build_dirs.items():
-        build(backend, peer_group_commit=True, ordered_apply=True)
+        reuse_publication = backend == "wal-publication"
+        build("wal" if reuse_publication else backend, peer_group_commit=True, ordered_apply=True,
+              reuse_published_snapshot=reuse_publication)
         receipts[backend] = archive_build(destination)
         write_json(output / f"build-{backend}.json", receipts[backend])
 
@@ -392,7 +408,7 @@ def main() -> None:
             if verdict["status"] != "passed":
                 raise RuntimeError(str(verdict))
             if args.profile in ("append-window-capacity", "coordinated-preparation",
-                                *READY_WORK_PROFILES, *FROZEN_PROFILES):
+                                "ready-work", "ready-peer-batching", *FROZEN_PROFILES):
                 after = json.loads((directory / "after-measurement-status.json").read_text())
                 for response in after.values():
                     settings = response["info"]["adapter_settings"]
@@ -416,6 +432,11 @@ def main() -> None:
                     cap = case["options"]["peer_batch_size"]
                     if any(size > cap for size in observed) or (cap > 1 and not any(size > 1 for size in observed)):
                         raise RuntimeError("leader ready peer batches did not exercise the requested cap")
+                if args.profile == "combined-reopen-ablation" and case["options"]["diagnostics"]:
+                    stage = "wal_published_snapshot_reference" if backend == "wal-publication" else "wal_snapshot_reference"
+                    prior = before[node]["info"]["engine"]["persistence_diagnostics"][stage]["calls"]
+                    if leader["engine"]["persistence_diagnostics"][stage]["calls"] <= prior:
+                        raise RuntimeError(f"leader did not exercise {stage} during measurement")
             if args.profile == "combined-stall-diagnostic" and case["options"]["diagnostics"]:
                 trace = json.loads((directory / "stall-kernel.json").read_text())
                 if trace["status"] != "captured" or not trace.get("captures"):
@@ -452,9 +473,11 @@ def main() -> None:
     render(output, output / "report.html")
     if failures:
         raise SystemExit(f"{len(failures)} cases failed; evidence retained")
-    if args.profile == "combined-capacity-check":
+    gate_arm = {"combined-capacity-check": "intended-maintenance",
+                "combined-reopen-ablation": "reuse-publication"}.get(args.profile)
+    if gate_arm is not None:
         reference = next(row for row in qualification["rates"]
-                         if row["arm"] == "intended-maintenance" and row["offered_per_second"] == 3000)
+                         if row["arm"] == gate_arm and row["offered_per_second"] == 3000)
         if reference["passes"] != reference["repetitions"]:
             raise SystemExit("The 3,000-write maintenance reference missed the service objective; evidence retained")
 

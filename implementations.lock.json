@@ -3,7 +3,7 @@
   "rafter": {
     "git": "https://github.com/zraftz/rafter.git",
     "rev": "e6aa7588d1c2570b13a7a555ca9e86292d2909d0",
-    "requested_ref": ".cache/wal-snapshot-reopen-components.json",
+    "requested_ref": ".cache/wal-snapshot-publication-components.json",
     "components": {
       "rafter": {
         "url": "https://github.com/zraftz/rafter.git",
@@ -14,7 +14,7 @@
       },
       "rafter-runtime": {
         "url": "https://github.com/zraftz/rafter-runtime.git",
-        "rev": "b50e48b70eb5b5dde234625f3f7d2469c2bba188",
+        "rev": "6c97261777dd43c86693149aee466c7d44089534",
         "packages": [
           "rafter-runtime",
           "rafter-runtime-api",
@@ -24,7 +24,7 @@
       },
       "rafter-app": {
         "url": "https://github.com/zraftz/rafter-app.git",
-        "rev": "1efba3316029faffe29eb1e36d8ff9d3113cdc13",
+        "rev": "f0c61bedf78c484c897e0d94d071be5971496e39",
         "packages": [
           "rafter-app",
           "rafter-service"
@@ -32,7 +32,7 @@
       },
       "rafter-transport": {
         "url": "https://github.com/zraftz/rafter-transport.git",
-        "rev": "e92dee6b029bcca718323a2c2e60111f43882fff",
+        "rev": "2b9c3ecf8f1e02cd842b4efb5b25f0c1ca34876e",
         "packages": [
           "rafter-codec",
           "rafter-transport-tls"
@@ -40,7 +40,7 @@
       },
       "rafter-multiraft": {
         "url": "https://github.com/zraftz/rafter-multiraft.git",
-        "rev": "5946d923b798199489cd2d49c29b2aa3b2dabdb1",
+        "rev": "bbcf63fef424a7bac3342664d82587914f0e2db0",
         "packages": [
           "rafter-multiraft"
         ]
