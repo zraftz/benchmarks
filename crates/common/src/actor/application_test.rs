@@ -143,6 +143,7 @@ fn peers_progress_during_ten_ms_apply_delay_but_client_waits_for_durable_complet
         pipelined_durability: false,
         max_speculative_proposals: 1,
         max_inflight_appends: 8,
+        max_inflight_bytes: None,
         combine_peer_proposals: false,
         durable_completion_priority: false,
         openraft_async_flush: false,

@@ -209,6 +209,20 @@ class EvidenceTests(unittest.TestCase):
                        configuration_receipt(before, after, 4))
             self.assertEqual(runtime_configuration_errors(p, manifest), [])
 
+    def test_fixed_byte_limit_is_verified_on_each_follower(self):
+        before = add_runtime_windows(snapshot(64, [timeline(1)]), 32)
+        limit = 4 * 1024 ** 2
+        leader = next(reply["info"] for reply in before.values() if reply["info"]["leader"])
+        windows = leader["engine"]["replication_windows"]["windows"]
+        for window in windows:
+            window["max_in_flight_bytes"] = limit
+        receipt = configuration_receipt(before, before, 32, limit)
+        self.assertEqual(receipt["schema"], 2)
+        self.assertEqual(receipt["requested_max_in_flight_bytes"], limit)
+        windows[0]["max_in_flight_bytes"] += 1
+        with self.assertRaisesRegex(ValueError, "reports byte window"):
+            configuration_receipt(before, before, 32, limit)
+
     def test_old_rafter_evidence_does_not_require_new_runtime_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             manifest = {"implementation": "rafter", "options": {"diagnostics": True}}

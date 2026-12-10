@@ -156,7 +156,8 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
         getattr(options, "background_checkpoint", False),
         getattr(options, "wal_retirement_budget_bytes", None),
         getattr(options, "proposal_batch_wait_us", 0),
-        getattr(options, "staged_raft_snapshot", False))
+        getattr(options, "staged_raft_snapshot", False),
+        getattr(options, "max_inflight_bytes", None))
     load = None
     try:
         cluster.start()
@@ -344,7 +345,8 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
             if implementation == "rafter":
                 from .replication_windows import configuration_receipt
                 write_json(directory / "replication-window-config.json", configuration_receipt(
-                    before, after_load, getattr(options, "max_inflight_appends", 8)))
+                    before, after_load, getattr(options, "max_inflight_appends", 8),
+                    getattr(options, "max_inflight_bytes", None)))
         if getattr(options, "pipelined_durability", False) and options.scenario == "durable-kv":
             from .pipeline import activity
             write_json(directory / "persistence-after-load.json", after_load)

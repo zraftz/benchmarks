@@ -398,6 +398,7 @@ def runtime_configuration_errors(directory: Path, manifest: dict) -> list[str]:
         json.loads((directory / "before.json").read_text()),
         json.loads((directory / "diagnostics-after-load.json").read_text()),
         options["max_inflight_appends"],
+        options.get("max_inflight_bytes"),
     )
     recorded = json.loads(receipt_path.read_text())
     return [] if actual == recorded else ["replication window activation receipt differs from runtime status"]

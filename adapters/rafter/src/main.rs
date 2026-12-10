@@ -528,7 +528,7 @@ async fn main() -> Result<()> {
         .with_heartbeat_interval_ticks(HEARTBEAT_TICKS)
         .with_max_append_entries_bytes(APPEND_BYTES)
         .with_max_inflight_appends(config.max_inflight_appends)
-        .with_max_inflight_bytes(config.max_inflight_appends * APPEND_BYTES);
+        .with_max_inflight_bytes(config.rafter_inflight_bytes());
     let recovered = Node::recover_with_storage_and_snapshot_store_applied_through(
         node_config,
         hard,

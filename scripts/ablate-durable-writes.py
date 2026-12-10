@@ -79,6 +79,15 @@ PROFILES = {
         "warmup": 4,
         "rotate_rates": True,
     },
+    "append-window-capacity": {
+        "variants": {f"window-{size}": WAL_MESSAGES for size in (8, 16, 32)},
+        "repetitions": 3,
+        "rates": [3000, 8000],
+        "diagnostic_rates": [3000, 8000],
+        "duration": 20,
+        "warmup": 4,
+        "rotate_rates": True,
+    },
     "staged-raft-snapshot": {
         "variants": {
             "snapshots-off": WAL_MESSAGES,
@@ -166,6 +175,13 @@ def profile_plan(profile: str) -> list[dict]:
                 options["proposal_batch_wait_us"] = 100
             if options["diagnostics"]:
                 options["trace_client_queue"] = True
+        if profile == "append-window-capacity":
+            options.update(
+                max_inflight_appends=int(case["arm"].removeprefix("window-")),
+                max_inflight_bytes=4 * 1024 ** 2,
+            )
+            if options["diagnostics"]:
+                options["trace_client_queue"] = True
         if profile == "staged-raft-snapshot":
             arm = case["arm"]
             if arm != "snapshots-off":
@@ -240,6 +256,13 @@ def main() -> None:
             verdict = verify(directory)
             if verdict["status"] != "passed":
                 raise RuntimeError(str(verdict))
+            if args.profile == "append-window-capacity":
+                after = json.loads((directory / "after-measurement-status.json").read_text())
+                for response in after.values():
+                    settings = response["info"]["adapter_settings"]
+                    for field in ("max_inflight_appends", "max_inflight_bytes"):
+                        if settings[field] != case["options"][field]:
+                            raise RuntimeError(f"runtime {field} differs from the requested window")
             if case["options"].get("background_checkpoint", False):
                 observed = json.loads((directory / "snapshot-after-scenario.json").read_text())
                 before = json.loads((directory / "before.json").read_text())

@@ -101,3 +101,23 @@ fn tiny_admission_budgets_still_allow_client_progress() {
         }
     }
 }
+
+#[test]
+fn rafter_append_window_can_hold_the_byte_budget_fixed() {
+    let settings = config(serde_json::json!({
+        "max_inflight_appends": 32,
+        "max_inflight_bytes": 4 * 1024 * 1024,
+    }));
+    settings.validate_adapter("rafter").unwrap();
+    assert_eq!(
+        settings.adapter_settings("rafter")["max_inflight_bytes"],
+        4 * 1024 * 1024
+    );
+    assert!(settings.validate_adapter("raft-rs").is_err());
+    assert!(settings.validate_adapter("openraft").is_err());
+    assert!(
+        config(serde_json::json!({"max_inflight_bytes": APPEND_BYTES - 1}))
+            .validate_adapter("rafter")
+            .is_err()
+    );
+}

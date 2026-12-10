@@ -29,7 +29,8 @@ class Cluster:
                  background_checkpoint: bool = False,
                  wal_retirement_budget_bytes: int | None = None,
                  proposal_batch_wait_us: int = 0,
-                 staged_raft_snapshot: bool = False):
+                 staged_raft_snapshot: bool = False,
+                 max_inflight_bytes: int | None = None):
         self.implementation, self.command = implementation, command
         self.directory, self.data = directory, data
         self.processes: dict[int, subprocess.Popen] = {}
@@ -61,6 +62,7 @@ class Cluster:
                     "max_speculative_proposals": max_speculative_proposals,
                     "combine_peer_proposals": combine_peer_proposals,
                     "max_inflight_appends": max_inflight_appends,
+                    "max_inflight_bytes": max_inflight_bytes,
                     "durable_completion_priority": durable_completion_priority,
                     "openraft_async_flush": openraft_async_flush,
                     "snapshot_interval_entries": snapshot_interval_entries,

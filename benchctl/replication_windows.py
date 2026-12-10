@@ -9,7 +9,7 @@ def _positive_int(value: Any, name: str) -> int:
     return value
 
 
-def _snapshot(snapshot: dict, name: str, expected: int) -> dict:
+def _snapshot(snapshot: dict, name: str, expected: int, expected_bytes: int | None) -> dict:
     if not isinstance(snapshot, dict) or not snapshot:
         raise ValueError(f"{name} status snapshot has no nodes")
     node_ids = {_positive_int(int(node), "status node_id") for node in snapshot}
@@ -52,10 +52,18 @@ def _snapshot(snapshot: dict, name: str, expected: int) -> dict:
                     f"{name} leader {node} reports replication window {maximum}, expected {expected}"
                 )
             follower_ids.add(follower)
-            observed.append({
+            limits = {
                 "follower_id": follower,
                 "max_in_flight_batches": maximum,
-            })
+            }
+            if expected_bytes is not None:
+                max_bytes = _positive_int(window.get("max_in_flight_bytes"), "max_in_flight_bytes")
+                if max_bytes != expected_bytes:
+                    raise ValueError(
+                        f"{name} leader {node} reports byte window {max_bytes}, expected {expected_bytes}"
+                    )
+                limits["max_in_flight_bytes"] = max_bytes
+            observed.append(limits)
         if follower_ids != node_ids - {node_id}:
             raise ValueError(f"{name} leader {node} replication-window membership differs")
         leaders.append({"node_id": node_id, "follower_windows": observed})
@@ -64,18 +72,25 @@ def _snapshot(snapshot: dict, name: str, expected: int) -> dict:
     return {"leaders": leaders}
 
 
-def configuration_receipt(before: dict, after_load: dict, expected: int) -> dict:
+def configuration_receipt(
+    before: dict, after_load: dict, expected: int, expected_bytes: int | None = None,
+) -> dict:
     """Return a sealed receipt only when each observed leader reports the requested bound."""
     expected = _positive_int(expected, "requested_max_in_flight_batches")
     if expected > 64:
         raise ValueError("requested replication-window bound exceeds 64")
-    return {
-        "schema": 1,
+    if expected_bytes is not None:
+        expected_bytes = _positive_int(expected_bytes, "requested_max_in_flight_bytes")
+    receipt = {
+        "schema": 2 if expected_bytes is not None else 1,
         "status": "passed",
         "requested_max_in_flight_batches": expected,
         "snapshots": {
-            "before": _snapshot(before, "before", expected),
-            "after_load": _snapshot(after_load, "after_load", expected),
+            "before": _snapshot(before, "before", expected, expected_bytes),
+            "after_load": _snapshot(after_load, "after_load", expected, expected_bytes),
         },
         "scope": "runtime leader diagnostics before and after measured load",
     }
+    if expected_bytes is not None:
+        receipt["requested_max_in_flight_bytes"] = expected_bytes
+    return receipt

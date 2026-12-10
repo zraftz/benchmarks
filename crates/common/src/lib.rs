@@ -57,6 +57,8 @@ pub struct Config {
     #[serde(default = "max_inflight_appends")]
     pub max_inflight_appends: usize,
     #[serde(default)]
+    pub max_inflight_bytes: Option<usize>,
+    #[serde(default)]
     pub combine_peer_proposals: bool,
     #[serde(default)]
     pub durable_completion_priority: bool,
@@ -123,6 +125,11 @@ impl Config {
         {
             bail!("proposal batch wait must be at most 200 us and requires synchronous Rafter persistence");
         }
+        if let Some(bytes) = self.max_inflight_bytes {
+            if implementation != "rafter" || !(APPEND_BYTES..=64 * APPEND_BYTES).contains(&bytes) {
+                bail!("explicit inflight byte limit requires Rafter and must be between one and 64 append batches");
+            }
+        }
         if implementation != "openraft" && self.openraft_async_flush {
             bail!("async OpenRaft flushing requires the OpenRaft adapter")
         }
@@ -168,6 +175,11 @@ impl Config {
         Ok(())
     }
 
+    pub fn rafter_inflight_bytes(&self) -> usize {
+        self.max_inflight_bytes
+            .unwrap_or(self.max_inflight_appends * APPEND_BYTES)
+    }
+
     /// Effective benchmark controls, retained in node status/evidence. Null
     /// means the library does not expose the corresponding control, not zero.
     pub fn adapter_settings(&self, implementation: &str) -> serde_json::Value {
@@ -192,7 +204,7 @@ impl Config {
             "append_batch_entries": (!message_engine).then_some(self.batch_size),
             "max_inflight_appends": message_engine.then_some(self.max_inflight_appends),
             "max_inflight_bytes": (implementation == "rafter")
-                .then_some(self.max_inflight_appends * APPEND_BYTES),
+                .then_some(self.rafter_inflight_bytes()),
             "application_driver": if !message_engine { "OpenRaft state-machine callback" }
                 else if self.ordered_apply { "bench-common/ApplicationWorker" }
                 else { "inline shared durable application" },
