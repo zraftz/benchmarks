@@ -193,6 +193,7 @@ impl<E: Engine> State<E> {
                     "node": self.config.id,
                     "applied_index": applied,
                     "started_unix_ns": started_unix_ns,
+                    "payload_bytes": payload_bytes,
                     "encode_ns": encode_ns,
                     "publication_and_checkpoint_ns": elapsed,
                     "raft_compaction_ns": raft_ns,

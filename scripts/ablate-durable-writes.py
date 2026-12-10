@@ -17,7 +17,9 @@ from benchctl.suite_plan import execution_plan, load_window_plan, mode_flags
 
 
 COMBINED_QUALIFICATION_PROFILES = ("combined-profile", "combined-capacity-check")
-FROZEN_PROFILES = (*COMBINED_QUALIFICATION_PROFILES, "combined-stall-diagnostic")
+FROZEN_PROFILES = (
+    *COMBINED_QUALIFICATION_PROFILES, "combined-stall-diagnostic", "combined-reopen-diagnostic",
+)
 READY_WORK_PROFILES = ("ready-work", "ready-peer-batching", *COMBINED_QUALIFICATION_PROFILES)
 
 WAL_INLINE = ("rafter", "wal", "inline")
@@ -114,6 +116,14 @@ PROFILES = {
         "duration": 32,
         "warmup": 6,
         "rotate_rates": True,
+    },
+    "combined-reopen-diagnostic": {
+        "variants": {"intended-maintenance": WAL_MESSAGES},
+        "repetitions": 1,
+        "rates": [4000],
+        "diagnostic_rates": [4000],
+        "duration": 32,
+        "warmup": 6,
     },
     "combined-stall-diagnostic": {
         "variants": {"snapshots-off": WAL_MESSAGES},
@@ -382,7 +392,7 @@ def main() -> None:
             if verdict["status"] != "passed":
                 raise RuntimeError(str(verdict))
             if args.profile in ("append-window-capacity", "coordinated-preparation",
-                                *READY_WORK_PROFILES, "combined-stall-diagnostic"):
+                                *READY_WORK_PROFILES, *FROZEN_PROFILES):
                 after = json.loads((directory / "after-measurement-status.json").read_text())
                 for response in after.values():
                     settings = response["info"]["adapter_settings"]
@@ -422,7 +432,7 @@ def main() -> None:
                 if (leader["application"]["checkpoint_worker"]["published"]
                         <= baseline["application"]["checkpoint_worker"]["published"]):
                     raise RuntimeError("leader did not publish a staged application checkpoint")
-                if args.profile in ("staged-raft-snapshot", "coordinated-preparation", *COMBINED_QUALIFICATION_PROFILES):
+                if args.profile in ("staged-raft-snapshot", "coordinated-preparation", *FROZEN_PROFILES):
                     wal = leader["engine"]["wal_retirement"]
                     if wal["completed"] <= baseline["engine"]["wal_retirement"]["completed"]:
                         raise RuntimeError("leader did not retire a WAL generation on the worker")

@@ -1023,7 +1023,7 @@ source = "git+https://github.com/zraftz/rafter.git?rev=e6aa7588d1c2570b13a7a555c
 [[package]]
 name = "rafter-app"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zraftz/rafter-app.git?rev=0430530c3776fc16baed87ffff57c6f18d583e27#0430530c3776fc16baed87ffff57c6f18d583e27"
+source = "git+https://github.com/zraftz/rafter-app.git?rev=1efba3316029faffe29eb1e36d8ff9d3113cdc13#1efba3316029faffe29eb1e36d8ff9d3113cdc13"
 dependencies = [
  "rafter",
  "rafter-runtime-api",
@@ -1032,7 +1032,7 @@ dependencies = [
 [[package]]
 name = "rafter-codec"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zraftz/rafter-transport.git?rev=e335a4058eea7160ff242a10e9be089947dc0351#e335a4058eea7160ff242a10e9be089947dc0351"
+source = "git+https://github.com/zraftz/rafter-transport.git?rev=e92dee6b029bcca718323a2c2e60111f43882fff#e92dee6b029bcca718323a2c2e60111f43882fff"
 dependencies = [
  "rafter",
  "rafter-crc32",
@@ -1041,12 +1041,12 @@ dependencies = [
 [[package]]
 name = "rafter-crc32"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zraftz/rafter-runtime.git?rev=38e92bb4be951784ad74c5145a3428406b34bcaf#38e92bb4be951784ad74c5145a3428406b34bcaf"
+source = "git+https://github.com/zraftz/rafter-runtime.git?rev=b50e48b70eb5b5dde234625f3f7d2469c2bba188#b50e48b70eb5b5dde234625f3f7d2469c2bba188"
 
 [[package]]
 name = "rafter-multiraft"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zraftz/rafter-multiraft.git?rev=c480803b677d58a28917805552edb79ce7f56080#c480803b677d58a28917805552edb79ce7f56080"
+source = "git+https://github.com/zraftz/rafter-multiraft.git?rev=5946d923b798199489cd2d49c29b2aa3b2dabdb1#5946d923b798199489cd2d49c29b2aa3b2dabdb1"
 dependencies = [
  "rafter-app",
  "rafter-runtime-api",
@@ -1055,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "rafter-runtime"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zraftz/rafter-runtime.git?rev=38e92bb4be951784ad74c5145a3428406b34bcaf#38e92bb4be951784ad74c5145a3428406b34bcaf"
+source = "git+https://github.com/zraftz/rafter-runtime.git?rev=b50e48b70eb5b5dde234625f3f7d2469c2bba188#b50e48b70eb5b5dde234625f3f7d2469c2bba188"
 dependencies = [
  "rafter",
  "rafter-runtime-api",
@@ -1065,7 +1065,7 @@ dependencies = [
 [[package]]
 name = "rafter-runtime-api"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zraftz/rafter-runtime.git?rev=38e92bb4be951784ad74c5145a3428406b34bcaf#38e92bb4be951784ad74c5145a3428406b34bcaf"
+source = "git+https://github.com/zraftz/rafter-runtime.git?rev=b50e48b70eb5b5dde234625f3f7d2469c2bba188#b50e48b70eb5b5dde234625f3f7d2469c2bba188"
 dependencies = [
  "rafter",
 ]
@@ -1073,7 +1073,7 @@ dependencies = [
 [[package]]
 name = "rafter-service"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zraftz/rafter-app.git?rev=0430530c3776fc16baed87ffff57c6f18d583e27#0430530c3776fc16baed87ffff57c6f18d583e27"
+source = "git+https://github.com/zraftz/rafter-app.git?rev=1efba3316029faffe29eb1e36d8ff9d3113cdc13#1efba3316029faffe29eb1e36d8ff9d3113cdc13"
 dependencies = [
  "rafter",
  "rafter-app",
@@ -1083,7 +1083,7 @@ dependencies = [
 [[package]]
 name = "rafter-storage"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zraftz/rafter-runtime.git?rev=38e92bb4be951784ad74c5145a3428406b34bcaf#38e92bb4be951784ad74c5145a3428406b34bcaf"
+source = "git+https://github.com/zraftz/rafter-runtime.git?rev=b50e48b70eb5b5dde234625f3f7d2469c2bba188#b50e48b70eb5b5dde234625f3f7d2469c2bba188"
 dependencies = [
  "fs4",
  "rafter",
@@ -1093,7 +1093,7 @@ dependencies = [
 [[package]]
 name = "rafter-transport-tls"
 version = "0.0.2-alpha.1"
-source = "git+https://github.com/zraftz/rafter-transport.git?rev=e335a4058eea7160ff242a10e9be089947dc0351#e335a4058eea7160ff242a10e9be089947dc0351"
+source = "git+https://github.com/zraftz/rafter-transport.git?rev=e92dee6b029bcca718323a2c2e60111f43882fff#e92dee6b029bcca718323a2c2e60111f43882fff"
 dependencies = [
  "fs4",
  "mio",
