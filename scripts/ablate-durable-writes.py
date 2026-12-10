@@ -16,7 +16,8 @@ from benchctl.runner import run_case
 from benchctl.suite_plan import execution_plan, load_window_plan, mode_flags
 
 
-COMBINED_QUALIFICATION_PROFILES = ("combined-profile", "combined-capacity-check")
+SERVICE_COMPARISON = "durable-service-comparison"
+COMBINED_QUALIFICATION_PROFILES = ("combined-profile", "combined-capacity-check", SERVICE_COMPARISON)
 FROZEN_PROFILES = (*COMBINED_QUALIFICATION_PROFILES, "combined-stall-diagnostic")
 READY_WORK_PROFILES = ("ready-work", "ready-peer-batching", *COMBINED_QUALIFICATION_PROFILES)
 
@@ -111,6 +112,19 @@ PROFILES = {
         "repetitions": 3,
         "rates": [3000, 4000],
         "diagnostic_rates": [4000],
+        "duration": 32,
+        "warmup": 6,
+        "rotate_rates": True,
+    },
+    SERVICE_COMPARISON: {
+        "variants": {
+            "rafter-wal": WAL_MESSAGES,
+            "raft-rs": ("raft-rs", "wal", "inline"),
+            "openraft-async": OPENRAFT,
+        },
+        "repetitions": 3,
+        "rates": [1000, 3000, 4000],
+        "diagnostic_rates": [],
         "duration": 32,
         "warmup": 6,
         "rotate_rates": True,
@@ -236,7 +250,7 @@ def profile_plan(profile: str) -> list[dict]:
                 options["require_application_checkpoint"] = False
             if options["diagnostics"]:
                 options.update(duration=60, warmup=10, trace_slowest_per_second=True)
-        if profile in FROZEN_PROFILES:
+        if engine == "rafter" and profile in FROZEN_PROFILES:
             options.update(COMBINED_SETTINGS)
             rate = options["rate"]
             active = case["arm"] == "intended-maintenance"
@@ -381,8 +395,10 @@ def main() -> None:
             verdict = verify(directory)
             if verdict["status"] != "passed":
                 raise RuntimeError(str(verdict))
-            if args.profile in ("append-window-capacity", "coordinated-preparation",
-                                *READY_WORK_PROFILES, "combined-stall-diagnostic"):
+            if engine == "rafter" and args.profile in (
+                "append-window-capacity", "coordinated-preparation",
+                *READY_WORK_PROFILES, "combined-stall-diagnostic",
+            ):
                 after = json.loads((directory / "after-measurement-status.json").read_text())
                 for response in after.values():
                     settings = response["info"]["adapter_settings"]
@@ -390,7 +406,8 @@ def main() -> None:
                         if settings[field] != case["options"][field]:
                             raise RuntimeError(f"runtime {field} differs from the requested window")
             ready_work_rate = 3000 if args.profile in COMBINED_QUALIFICATION_PROFILES else 8000
-            if args.profile in READY_WORK_PROFILES and case["options"]["rate"] >= ready_work_rate:
+            if (engine == "rafter" and args.profile in READY_WORK_PROFILES
+                    and case["options"]["rate"] >= ready_work_rate):
                 before = json.loads((directory / "before.json").read_text())
                 node, leader = next((node, response["info"]) for node, response in after.items()
                                     if response["info"]["leader"])
@@ -438,7 +455,8 @@ def main() -> None:
     write_json(output / "completion.json", {"failures": failures})
     qualification = None
     if args.profile in COMBINED_QUALIFICATION_PROFILES:
-        qualification = record_qualification(output, plan, failures)
+        qualification = record_qualification(output, plan, failures,
+                                             retained_log_comparison=args.profile == SERVICE_COMPARISON)
     render(output, output / "report.html")
     if failures:
         raise SystemExit(f"{len(failures)} cases failed; evidence retained")

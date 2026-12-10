@@ -21,7 +21,8 @@ SETTINGS = {
 }
 
 
-def record_qualification(output: Path, plan: list[dict], failures: list[dict]) -> dict:
+def record_qualification(output: Path, plan: list[dict], failures: list[dict], *,
+                         retained_log_comparison: bool = False) -> dict:
     failed = {row["case"] for row in failures}
     rows = []
     groups = defaultdict(list)
@@ -60,13 +61,15 @@ def record_qualification(output: Path, plan: list[dict], failures: list[dict]) -
         arm: max((rate for (name, rate), passes in groups.items() if name == arm and all(passes)), default=None)
         for arm, _ in groups
     }
+    settings_field = "rafter_settings" if retained_log_comparison else "settings"
     report = {
-        "schema": 1, "settings": SETTINGS, "objective": SERVICE_OBJECTIVE,
+        "schema": 1, settings_field: SETTINGS, "objective": SERVICE_OBJECTIVE,
         "highest_tested_qualifying_rate": highest, "rates": rate_rows, "repetitions": rows,
     }
     write_json(output / "service-qualification.json", report)
+    title = "Retained-log durable service comparison" if retained_log_comparison else "Combined Rafter profile"
     lines = [
-        "# Combined Rafter profile", "",
+        f"# {title}", "",
         "Qualification requires at least 99% achieved, p99 ≤20 ms, p99.9 ≤50 ms, and zero unsent, errors, and unknown outcomes.",
         "", "| Arm | Offered/s | Rep | Writes/s | p99 ms | p99.9 ms | Unsent | Errors | Unknown | Pass |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
