@@ -12,7 +12,7 @@ use std::{
 };
 
 mod maintenance;
-pub use maintenance::{BulkPreparation, DurabilityTrace, SLOW_SYNC};
+pub use maintenance::{BulkPreparation, DurabilityTrace, SLOW_IO};
 
 pub const OPERATION_TIMELINE_SAMPLE_EVERY: u64 = 64;
 pub const OPERATION_TIMELINE_RETAINED: usize = 256;

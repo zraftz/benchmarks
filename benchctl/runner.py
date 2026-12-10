@@ -5,6 +5,7 @@ measurements here are newly produced by actual child binaries, never copied
 from historical protocol results.
 """
 from __future__ import annotations
+from contextlib import nullcontext
 from pathlib import Path
 import json
 import os
@@ -22,6 +23,7 @@ from .evidence import (ROOT, capture, digest, host_info, seal, source_digest,
                        validate_result, write_json)
 from .load_sampling import LoadSampler
 from .machine import LOAD_ENVIRONMENT_SCHEMA, load_environment_receipt
+from .stall_trace import KernelStallTrace
 from .storage_footprint import capture as capture_storage_footprint
 from .storage_footprint import OBSERVATION as STORAGE_FOOTPRINT_OBSERVATION
 from .storage_footprint import receipt as storage_footprint_receipt
@@ -197,7 +199,11 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
         if getattr(options, "trace_client_queue", False):
             args.append("--trace-client-queue")
         write_json(directory / "load-command.json", {"argv": args})
-        with (directory / "load.log").open("xb") as output, (directory / "process-samples.jsonl").open("x") as samples:
+        observer = (
+            KernelStallTrace(directory, data, cluster.process_snapshot())
+            if getattr(options, "kernel_stall_trace", False) else nullcontext()
+        )
+        with observer, (directory / "load.log").open("xb") as output, (directory / "process-samples.jsonl").open("x") as samples:
             start = time.monotonic()
             load = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
             sampler = LoadSampler(

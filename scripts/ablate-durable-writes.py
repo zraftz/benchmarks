@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from benchctl.build import build
+from benchctl.combined_profile import SETTINGS as COMBINED_SETTINGS, record_qualification
 from benchctl.evidence import verify, write_json
 from benchctl.paired import archive_build
 from benchctl.report import render
@@ -87,6 +88,15 @@ PROFILES = {
         },
         "repetitions": 3,
         "rates": [1000, 8000],
+        "diagnostic_rates": [1000, 8000],
+        "duration": 32,
+        "warmup": 6,
+        "rotate_rates": True,
+    },
+    "combined-profile": {
+        "variants": {"snapshots-off": WAL_MESSAGES, "intended-maintenance": WAL_MESSAGES},
+        "repetitions": 3,
+        "rates": [1000, 3000, 5000, 8000],
         "diagnostic_rates": [1000, 8000],
         "duration": 32,
         "warmup": 6,
@@ -201,6 +211,29 @@ def profile_plan(profile: str) -> list[dict]:
                 options["require_application_checkpoint"] = False
             if options["diagnostics"]:
                 options.update(duration=60, warmup=10, trace_slowest_per_second=True)
+        if profile == "combined-profile":
+            options.update(COMBINED_SETTINGS)
+            rate = options["rate"]
+            active = case["arm"] == "intended-maintenance"
+            if active:
+                # Preserve repeated maintenance at lower rates with the same
+                # thresholds for every repetition of that offered rate.
+                interval, mib = {
+                    1000: (12_000, 8), 3000: (34_000, 24),
+                    5000: (57_000, 40), 8000: (100_000, 64),
+                }[rate]
+                options.update(snapshot_interval_entries=interval,
+                               application_checkpoint_bytes=mib * 1024 ** 2,
+                               wal_reclamation_bytes=mib * 1024 ** 2,
+                               wal_retirement_budget_bytes=512 * 1024 ** 2,
+                               background_checkpoint=True,
+                               require_application_checkpoint=False)
+            if options["diagnostics"]:
+                stall_trace = not active and rate == 1000
+                options.update(duration=180 if stall_trace else 75, warmup=8,
+                               trace_client_queue=True, trace_slowest_per_second=True,
+                               trace_durability_spans=True, kernel_stall_trace=stall_trace,
+                               sample_live_storage=active)
         if profile in ("coordinated-preparation", "ready-work", "ready-peer-batching"):
             options.update(max_inflight_bytes=4 * 1024 ** 2, proposal_batch_wait_us=0)
             if options["diagnostics"]:
@@ -322,15 +355,15 @@ def main() -> None:
             if verdict["status"] != "passed":
                 raise RuntimeError(str(verdict))
             if args.profile in ("append-window-capacity", "coordinated-preparation", "ready-work",
-                                "ready-peer-batching"):
+                                "ready-peer-batching", "combined-profile"):
                 after = json.loads((directory / "after-measurement-status.json").read_text())
                 for response in after.values():
                     settings = response["info"]["adapter_settings"]
                     for field in ("max_inflight_appends", "max_inflight_bytes"):
                         if settings[field] != case["options"][field]:
                             raise RuntimeError(f"runtime {field} differs from the requested window")
-            if (args.profile in ("ready-work", "ready-peer-batching")
-                    and case["options"]["rate"] == 8000):
+            if (args.profile in ("ready-work", "ready-peer-batching", "combined-profile")
+                    and case["options"]["rate"] >= (3000 if args.profile == "combined-profile" else 8000)):
                 before = json.loads((directory / "before.json").read_text())
                 node, leader = next((node, response["info"]) for node, response in after.items()
                                     if response["info"]["leader"])
@@ -338,7 +371,7 @@ def main() -> None:
                 combined = leader["engine"]["ready_combination"]["batches"] - prior
                 if bool(combined) != case["options"]["combine_peer_proposals"]:
                     raise RuntimeError("leader mixed-step activity differs from the requested policy")
-                if args.profile == "ready-peer-batching":
+                if args.profile in ("ready-peer-batching", "combined-profile"):
                     sizes = leader["peer_batch_sizes"]
                     prior_sizes = before[node]["info"]["peer_batch_sizes"]
                     observed = {int(size) for size, count in sizes.items()
@@ -358,7 +391,7 @@ def main() -> None:
                 if (leader["application"]["checkpoint_worker"]["published"]
                         <= baseline["application"]["checkpoint_worker"]["published"]):
                     raise RuntimeError("leader did not publish a staged application checkpoint")
-                if args.profile in ("staged-raft-snapshot", "coordinated-preparation"):
+                if args.profile in ("staged-raft-snapshot", "coordinated-preparation", "combined-profile"):
                     wal = leader["engine"]["wal_retirement"]
                     if wal["completed"] <= baseline["engine"]["wal_retirement"]["completed"]:
                         raise RuntimeError("leader did not retire a WAL generation on the worker")
@@ -372,6 +405,8 @@ def main() -> None:
             failures.append({"case": name, "error": str(error)})
 
     write_json(output / "completion.json", {"failures": failures})
+    if args.profile == "combined-profile":
+        record_qualification(output, plan, failures)
     render(output, output / "report.html")
     if failures:
         raise SystemExit(f"{len(failures)} cases failed; evidence retained")

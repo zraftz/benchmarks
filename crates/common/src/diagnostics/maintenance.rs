@@ -1,8 +1,11 @@
 //! Wall-clock intervals for correlating preparation and sync across replicas.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    io::Write,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
-pub const SLOW_SYNC: Duration = Duration::from_millis(2);
+pub const SLOW_IO: Duration = Duration::from_millis(2);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DurabilityTrace {
@@ -24,6 +27,15 @@ impl DurabilityTrace {
         self.enabled().then(|| (SystemTime::now(), Instant::now()))
     }
 
+    pub fn report_slow(self, kind: &'static str, span: Option<(SystemTime, Instant)>) {
+        if let Some((at, clock)) = span {
+            let elapsed = clock.elapsed();
+            if elapsed >= SLOW_IO {
+                self.report(kind, at, elapsed);
+            }
+        }
+    }
+
     pub fn report(self, kind: &'static str, at: SystemTime, elapsed: Duration) {
         let Some(node) = self.node_id else { return };
         let Ok(start) = at.duration_since(UNIX_EPOCH) else {
@@ -31,13 +43,30 @@ impl DurabilityTrace {
         };
         let start = start.as_nanos();
         let end = start + elapsed.as_nanos();
-        eprintln!(
-            "durability-span {}",
-            serde_json::json!({
-                "node": node, "kind": kind, "start_unix_ns": start, "end_unix_ns": end,
-            })
-        );
+        let row = serde_json::json!({
+            "node": node, "kind": kind,
+            "process_id": std::process::id(),
+            "thread_id": native_thread_id(),
+            "start_unix_ns": start, "end_unix_ns": end,
+        });
+        let line = format!("durability-span {row}\n");
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
     }
+}
+
+#[cfg(target_os = "linux")]
+fn native_thread_id() -> Option<u32> {
+    thread_local! {
+        static TID: Option<u32> = std::fs::read_link("/proc/thread-self")
+            .ok()
+            .and_then(|path| path.file_name()?.to_str()?.parse().ok());
+    }
+    TID.with(|tid| *tid)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn native_thread_id() -> Option<u32> {
+    None
 }
 
 #[derive(Clone, Copy, Debug)]

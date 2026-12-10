@@ -253,12 +253,22 @@ impl Engine for Rafter {
     type Peer = (NodeId, Message);
     type Gate = PeerGate;
     fn start(&mut self, diagnostics: bool) {
-        rafter_storage::telemetry::set_enabled(diagnostics);
         let trace = self.durability_trace;
+        rafter_storage::telemetry::set_enabled(
+            diagnostics && (cfg!(feature = "peer-group-commit") || trace.enabled()),
+        );
         if trace.enabled() {
-            rafter_storage::telemetry::trace_slow_wal_syncs(
-                bench_common::diagnostics::SLOW_SYNC,
-                move |at, elapsed| trace.report("wal_data_sync", at, elapsed),
+            use rafter_storage::telemetry::Stage;
+            rafter_storage::telemetry::trace_slow_wal_io(
+                bench_common::diagnostics::SLOW_IO,
+                move |stage, at, elapsed| {
+                    let kind = match stage {
+                        Stage::BatchWrite => "wal_data_write",
+                        Stage::BatchSync => "wal_data_sync",
+                        _ => return,
+                    };
+                    trace.report(kind, at, elapsed);
+                },
             );
         }
         self.observe_replication_windows();

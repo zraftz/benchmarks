@@ -4,7 +4,7 @@
 //! a clean log.
 mod background;
 
-use crate::diagnostics::{Diagnostics, SLOW_SYNC};
+use crate::diagnostics::Diagnostics;
 use anyhow::{bail, Result};
 use background::{
     temporary_path, CheckpointWorker, PreparationFailure, Prepared, FINAL_TAIL_BYTES,
@@ -146,27 +146,23 @@ impl Journal {
         let started = self.diagnostics.start();
         let frame_len = self.frame.len();
         self.poisoned = true;
+        let trace = self.diagnostics.durability_trace();
+        let span = trace.start();
         let write_result = self.file.write_all(&self.frame);
+        trace.report_slow("application_append_write", span);
         clear_frame(&mut self.frame);
         write_result?;
         self.diagnostics.elapsed("journal_write_ns", started);
         let started = self.diagnostics.start();
         let preparing = self.diagnostics.raft_snapshot_preparing();
-        let trace = self.diagnostics.durability_trace();
         let span = trace.start();
         self.file.sync_data()?;
-        let slow_span = span.and_then(|(at, clock)| {
-            let elapsed = clock.elapsed();
-            (elapsed >= SLOW_SYNC).then_some((at, elapsed))
-        });
+        trace.report_slow("application_append_sync", span);
         if preparing {
             self.diagnostics
                 .elapsed("journal_sync_during_raft_snapshot_preparation_ns", started);
         }
         self.diagnostics.elapsed("journal_sync_ns", started);
-        if let Some((at, elapsed)) = slow_span {
-            trace.report("application_append_sync", at, elapsed);
-        }
         self.syncs += 1;
         self.bytes += frame_len as u64;
         self.durable_end += frame_len as u64;
