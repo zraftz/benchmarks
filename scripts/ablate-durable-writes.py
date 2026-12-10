@@ -92,6 +92,15 @@ PROFILES = {
         "warmup": 6,
         "rotate_rates": True,
     },
+    "ready-peer-batching": {
+        "variants": {"peer-batch-1": WAL_MESSAGES, "peer-batch-4": WAL_MESSAGES},
+        "repetitions": 2,
+        "rates": [3000, 8000],
+        "diagnostic_rates": [3000, 8000],
+        "duration": 20,
+        "warmup": 4,
+        "rotate_rates": True,
+    },
     "ready-work": {
         "variants": {"separate-ready": WAL_MESSAGES, "combine-ready": WAL_MESSAGES},
         "repetitions": 3,
@@ -192,13 +201,15 @@ def profile_plan(profile: str) -> list[dict]:
                 options["require_application_checkpoint"] = False
             if options["diagnostics"]:
                 options.update(duration=60, warmup=10, trace_slowest_per_second=True)
-        if profile in ("coordinated-preparation", "ready-work"):
+        if profile in ("coordinated-preparation", "ready-work", "ready-peer-batching"):
             options.update(max_inflight_bytes=4 * 1024 ** 2, proposal_batch_wait_us=0)
             if options["diagnostics"]:
                 options.update(trace_client_queue=True, trace_durability_spans=True,
                                trace_slowest_per_second=True)
-        if profile == "ready-work":
-            options["combine_peer_proposals"] = case["arm"] == "combine-ready"
+        if profile in ("ready-work", "ready-peer-batching"):
+            options["combine_peer_proposals"] = case["arm"] != "separate-ready"
+            if profile == "ready-peer-batching":
+                options["peer_batch_size"] = int(case["arm"].removeprefix("peer-batch-"))
             if options["diagnostics"]:
                 options.update(duration=30, warmup=5)
         if profile == "coordinated-preparation":
@@ -310,14 +321,16 @@ def main() -> None:
             verdict = verify(directory)
             if verdict["status"] != "passed":
                 raise RuntimeError(str(verdict))
-            if args.profile in ("append-window-capacity", "coordinated-preparation", "ready-work"):
+            if args.profile in ("append-window-capacity", "coordinated-preparation", "ready-work",
+                                "ready-peer-batching"):
                 after = json.loads((directory / "after-measurement-status.json").read_text())
                 for response in after.values():
                     settings = response["info"]["adapter_settings"]
                     for field in ("max_inflight_appends", "max_inflight_bytes"):
                         if settings[field] != case["options"][field]:
                             raise RuntimeError(f"runtime {field} differs from the requested window")
-            if args.profile == "ready-work" and case["options"]["rate"] == 8000:
+            if (args.profile in ("ready-work", "ready-peer-batching")
+                    and case["options"]["rate"] == 8000):
                 before = json.loads((directory / "before.json").read_text())
                 node, leader = next((node, response["info"]) for node, response in after.items()
                                     if response["info"]["leader"])
@@ -325,6 +338,14 @@ def main() -> None:
                 combined = leader["engine"]["ready_combination"]["batches"] - prior
                 if bool(combined) != case["options"]["combine_peer_proposals"]:
                     raise RuntimeError("leader mixed-step activity differs from the requested policy")
+                if args.profile == "ready-peer-batching":
+                    sizes = leader["peer_batch_sizes"]
+                    prior_sizes = before[node]["info"]["peer_batch_sizes"]
+                    observed = {int(size) for size, count in sizes.items()
+                                if count > prior_sizes.get(size, 0)}
+                    cap = case["options"]["peer_batch_size"]
+                    if any(size > cap for size in observed) or (cap > 1 and not any(size > 1 for size in observed)):
+                        raise RuntimeError("leader ready peer batches did not exercise the requested cap")
             if case["options"].get("background_checkpoint", False):
                 observed = json.loads((directory / "snapshot-after-scenario.json").read_text())
                 before = json.loads((directory / "before.json").read_text())
