@@ -1,6 +1,7 @@
 """Run same-host durable write benchmarks with predeclared cases."""
 
 import argparse
+import json
 import os
 import shutil
 from pathlib import Path
@@ -69,6 +70,19 @@ PROFILES = {
         "duration": 40,
         "warmup": 8,
     },
+    "deferred-maintenance": {
+        "variants": {
+            "inline-maintenance": WAL_MESSAGES,
+            "deferred-wal": WAL_MESSAGES,
+            "staged-application": WAL_MESSAGES,
+            "deferred-both": WAL_MESSAGES,
+        },
+        "repetitions": 4,
+        "rates": [8000],
+        "diagnostic_rates": [8000],
+        "duration": 40,
+        "warmup": 8,
+    },
     "maintenance": {
         "variants": {
             "wal-retain": WAL_MESSAGES,
@@ -125,6 +139,18 @@ def profile_plan(profile: str) -> list[dict]:
                 options["require_application_checkpoint"] = False
             if options["diagnostics"]:
                 options.update(duration=60, warmup=10, trace_slowest_per_second=True)
+        if profile == "deferred-maintenance":
+            arm = case["arm"]
+            options["snapshot_interval_entries"] = 100_000
+            if arm in ("deferred-wal", "deferred-both"):
+                options["wal_retirement_budget_bytes"] = 512 * 1024 ** 2
+            if arm in ("staged-application", "deferred-both"):
+                options["background_checkpoint"] = True
+                # A valid bounded preparation can be abandoned under load.
+                # Keep the counters, and verify actual publication separately.
+                options["require_application_checkpoint"] = False
+            if options["diagnostics"]:
+                options.update(duration=60, warmup=10, trace_slowest_per_second=True, sample_live_storage=True)
     return plan
 
 
@@ -169,6 +195,18 @@ def main() -> None:
             verdict = verify(directory)
             if verdict["status"] != "passed":
                 raise RuntimeError(str(verdict))
+            if case["options"].get("background_checkpoint", False):
+                observed = json.loads((directory / "snapshot-after-scenario.json").read_text())
+                checkpoints = {
+                    node: response["info"]["application"]["checkpoint_worker"]
+                    for node, response in observed.items()
+                }
+                write_json(directory / "checkpoint-worker-activity.json", checkpoints)
+                if not any(
+                    response["info"]["leader"] and checkpoints[node]["published"] > 0
+                    for node, response in observed.items()
+                ):
+                    raise RuntimeError("leader did not publish a staged application checkpoint")
             shutil.rmtree(data / name)
         except Exception as error:
             print(f"FAILED {name}: {error}", flush=True)

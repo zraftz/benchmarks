@@ -186,6 +186,7 @@ pub struct DurableModel {
     pub metadata: Option<serde_json::Value>,
     snapshot_payload: RefCell<Vec<u8>>,
     application_checkpoint_bytes: u64,
+    background_checkpoint: bool,
 }
 impl DurableModel {
     pub fn open(path: &Path) -> Result<Self> {
@@ -198,6 +199,7 @@ impl DurableModel {
             metadata: None,
             snapshot_payload: RefCell::new(Vec::with_capacity(4 * 1024)),
             application_checkpoint_bytes: DEFAULT_APPLICATION_JOURNAL_CHECKPOINT_BYTES,
+            background_checkpoint: false,
         };
         for record in records {
             match record {
@@ -307,6 +309,23 @@ impl DurableModel {
         }
         self.journal.checkpoint_payload(&snapshot.payload)
     }
+    pub(crate) fn maintain_encoded_snapshot(
+        &mut self,
+        snapshot: EncodedApplicationSnapshot,
+    ) -> Result<()> {
+        if self.background_checkpoint
+            && self.journal.physical_len()? > self.application_checkpoint_bytes
+        {
+            if snapshot.applied_index == 0 || snapshot.applied_index != self.index {
+                bail!("background application checkpoint boundary mismatch");
+            }
+            return self.journal.start_checkpoint(snapshot.payload);
+        }
+        self.maintain_checkpoint_snapshot(&snapshot)?;
+        self.recycle_snapshot_payload(snapshot.payload);
+        Ok(())
+    }
+
     pub(crate) fn maintain_checkpoint_snapshot(
         &mut self,
         snapshot: &EncodedApplicationSnapshot,
@@ -343,6 +362,7 @@ impl DurableModel {
         if self.has_applied && snapshot.applied_index == self.index {
             bail!("application snapshot conflicts at index {}", self.index);
         }
+        self.journal.invalidate_checkpoint();
         self.journal.append(&snapshot)?;
         self.restore_snapshot(snapshot)
     }
@@ -359,11 +379,16 @@ impl DurableModel {
     pub(crate) fn set_application_checkpoint_bytes(&mut self, maximum_bytes: u64) {
         self.application_checkpoint_bytes = maximum_bytes;
     }
+    pub(crate) fn set_background_checkpoint(&mut self, enabled: bool) {
+        self.background_checkpoint = enabled;
+    }
     pub fn stats(&self) -> serde_json::Value {
         serde_json::json!({"applied_index":self.index,"keys":self.model.values.len(),
             "sessions":self.model.sessions(),"application_syncs":self.journal.syncs,
             "application_bytes":self.journal.bytes,
             "application_checkpoint_bytes":self.application_checkpoint_bytes,
+            "background_checkpoint":self.background_checkpoint,
+            "checkpoint_worker":self.journal.checkpoint_stats(),
             "diagnostics":self.journal.diagnostics.snapshot()})
     }
 }

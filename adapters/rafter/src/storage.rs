@@ -20,7 +20,11 @@ pub const HARD_STATE_BACKEND: &str = if cfg!(feature = "wal-hard-state") {
 };
 pub type Node = DurableRaftNode<HardState, Log, FileRaftSnapshotStore>;
 
-pub fn open(directory: &Path, wal_reclamation_bytes: u64) -> anyhow::Result<NodeStores> {
+pub fn open(
+    directory: &Path,
+    wal_reclamation_bytes: u64,
+    retirement_budget: Option<u64>,
+) -> anyhow::Result<NodeStores> {
     #[cfg(feature = "wal-hard-state")]
     {
         use rafter_storage::durable_batch::WalRaftNodeStoresOptions;
@@ -28,14 +32,21 @@ pub fn open(directory: &Path, wal_reclamation_bytes: u64) -> anyhow::Result<Node
 
         let threshold = NonZeroU64::new(wal_reclamation_bytes)
             .ok_or_else(|| io::Error::other("WAL reclamation threshold must be nonzero"))?;
-        Ok(NodeStores::open_with_options(
-            directory,
-            WalRaftNodeStoresOptions::new().with_reclamation_threshold_bytes(threshold),
-        )?)
+        let mut options =
+            WalRaftNodeStoresOptions::new().with_reclamation_threshold_bytes(threshold);
+        if let Some(bytes) = retirement_budget {
+            let budget = NonZeroU64::new(bytes)
+                .ok_or_else(|| io::Error::other("WAL retirement budget must be nonzero"))?;
+            options = options.with_background_retirement(budget);
+        }
+        Ok(NodeStores::open_with_options(directory, options)?)
     }
     #[cfg(not(feature = "wal-hard-state"))]
     {
         let _ = wal_reclamation_bytes;
+        if retirement_budget.is_some() {
+            anyhow::bail!("background WAL retirement requires the WAL backend");
+        }
         Ok(NodeStores::open(directory)?)
     }
 }

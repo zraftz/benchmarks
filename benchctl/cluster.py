@@ -25,7 +25,9 @@ class Cluster:
                  max_inflight_appends: int = 8, durable_completion_priority: bool = False,
                  openraft_async_flush: bool = False, snapshot_interval_entries: int = 0,
                  application_checkpoint_bytes: int = DEFAULT_APPLICATION_CHECKPOINT_BYTES,
-                 wal_reclamation_bytes: int = DEFAULT_WAL_RECLAMATION_BYTES):
+                 wal_reclamation_bytes: int = DEFAULT_WAL_RECLAMATION_BYTES,
+                 background_checkpoint: bool = False,
+                 wal_retirement_budget_bytes: int | None = None):
         self.implementation, self.command = implementation, command
         self.directory, self.data = directory, data
         self.processes: dict[int, subprocess.Popen] = {}
@@ -60,6 +62,8 @@ class Cluster:
                     "openraft_async_flush": openraft_async_flush,
                     "snapshot_interval_entries": snapshot_interval_entries,
                     "application_checkpoint_bytes": application_checkpoint_bytes,
+                    "background_checkpoint": background_checkpoint,
+                    "wal_retirement_budget_bytes": wal_retirement_budget_bytes,
                     "wal_reclamation_bytes": wal_reclamation_bytes})
         finally:
             for sock in reserved:

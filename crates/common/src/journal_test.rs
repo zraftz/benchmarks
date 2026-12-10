@@ -298,3 +298,82 @@ fn every_partial_frame_recovers_only_the_complete_prefix() {
     }
     std::fs::remove_file(p).unwrap();
 }
+
+#[test]
+fn background_checkpoint_preserves_appends_after_capture() {
+    let p = path();
+    let (mut journal, _) = Journal::open::<Vec<u64>>(&p).unwrap();
+    journal.append(&vec![1u64]).unwrap();
+    journal
+        .start_checkpoint(serde_json::to_vec(&vec![10u64]).unwrap())
+        .unwrap();
+    journal.append(&vec![2u64]).unwrap();
+    await_checkpoint(&mut journal);
+    assert_eq!(journal.checkpoint_published, 1);
+    journal.append(&vec![3u64]).unwrap();
+    drop(journal);
+    let (_, records) = Journal::open::<Vec<u64>>(&p).unwrap();
+    assert_eq!(records, vec![vec![10], vec![2], vec![3]]);
+    std::fs::remove_file(p).unwrap();
+}
+
+#[test]
+fn invalidated_background_checkpoint_keeps_authoritative_journal() {
+    let p = path();
+    let (mut journal, _) = Journal::open::<Vec<u64>>(&p).unwrap();
+    journal.append(&vec![1u64]).unwrap();
+    journal
+        .start_checkpoint(serde_json::to_vec(&vec![10u64]).unwrap())
+        .unwrap();
+    journal.invalidate_checkpoint();
+    journal.append(&vec![2u64]).unwrap();
+    await_checkpoint(&mut journal);
+    assert_eq!(journal.checkpoint_abandoned, 1);
+    drop(journal);
+    let (_, records) = Journal::open::<Vec<u64>>(&p).unwrap();
+    assert_eq!(records, vec![vec![1], vec![2]]);
+    std::fs::remove_file(p).unwrap();
+}
+
+#[test]
+fn background_publication_recovers_the_durable_tail_on_either_side_of_rename() {
+    use std::time::Duration;
+    for (failure, expected_first) in [
+        (CheckpointFailure::AfterTemporarySync, 1),
+        (CheckpointFailure::AfterRename, 10),
+    ] {
+        let p = path();
+        let (mut journal, _) = Journal::open::<Vec<u64>>(&p).unwrap();
+        journal.append(&vec![1u64]).unwrap();
+        journal
+            .start_checkpoint(serde_json::to_vec(&vec![10u64]).unwrap())
+            .unwrap();
+        // Hold the ready candidate out of the owner poll so this append lands
+        // on the old journal and must be included by the final copy.
+        let worker = journal.background.take().unwrap();
+        let prepared = worker
+            .ready
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        journal.append(&vec![2u64]).unwrap();
+        assert!(journal.publish_prepared(prepared, failure).is_err());
+        drop(worker);
+        drop(journal);
+        let (_, records) = Journal::open::<Vec<u64>>(&p).unwrap();
+        assert_eq!(records, vec![vec![expected_first], vec![2]]);
+        std::fs::remove_file(p).unwrap();
+    }
+}
+
+fn await_checkpoint(journal: &mut Journal) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while journal.background.is_some() {
+        journal.poll_checkpoint().unwrap();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "checkpoint did not settle"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

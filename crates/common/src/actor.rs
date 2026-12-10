@@ -186,6 +186,7 @@ impl Actor {
             diagnostics.declare(metric);
         }
         model.set_application_checkpoint_bytes(config.application_checkpoint_bytes);
+        model.set_background_checkpoint(config.background_checkpoint);
         model.set_diagnostics(diagnostics.clone());
         let (tx, rx) = mpsc::sync_channel(config.capacity);
         let tx = Arc::new(tx);
@@ -636,6 +637,7 @@ impl<E: Engine> State<E> {
                     "peer_batch_sizes":self.peer_batch_sizes,
                     "peer_message_stream":self.config.peer_message_stream,
                     "wal_reclamation_bytes":self.config.wal_reclamation_bytes,
+                    "wal_retirement_budget_bytes":self.config.wal_retirement_budget_bytes,
                     "combine_peer_proposals":self.config.combine_peer_proposals,
                     "durable_completion_priority":{"enabled":self.config.durable_completion_priority,
                         "prioritized_peer_batches":self.prioritized_peer_batches,

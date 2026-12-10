@@ -2,14 +2,18 @@
 //! before return. Incomplete EOF frames are truncated on open. A complete frame with a
 //! bad checksum is rejected, including at EOF: corruption is never silently treated as
 //! a clean log.
+mod background;
+
 use crate::diagnostics::Diagnostics;
 use anyhow::{bail, Result};
+use background::{temporary_path, CheckpointWorker, Prepared, FINAL_TAIL_BYTES};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::{atomic::Ordering, mpsc::TryRecvError},
 };
 
 const MAX_RECORD: usize = 64 * 1024 * 1024;
@@ -20,6 +24,11 @@ pub struct Journal {
     file: File,
     frame: Vec<u8>,
     poisoned: bool,
+    durable_end: u64,
+    background: Option<CheckpointWorker>,
+    checkpoint_started: u64,
+    checkpoint_published: u64,
+    checkpoint_abandoned: u64,
     pub diagnostics: Diagnostics,
     pub syncs: u64,
     pub bytes: u64,
@@ -81,12 +90,22 @@ impl Journal {
             f.sync_all()?;
         }
         f.seek(SeekFrom::Start(valid))?;
+        match fs::remove_file(temporary_path(path)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         Ok((
             Self {
                 path: path.to_path_buf(),
                 file: f,
                 frame: Vec::new(),
                 poisoned: false,
+                durable_end: valid,
+                background: None,
+                checkpoint_started: 0,
+                checkpoint_published: 0,
+                checkpoint_abandoned: 0,
                 diagnostics: Diagnostics::default(),
                 syncs: 0,
                 bytes: 0,
@@ -98,6 +117,7 @@ impl Journal {
         if self.poisoned {
             bail!("application journal is poisoned after failed checkpoint publication");
         }
+        self.poll_checkpoint()?;
         let started = self.diagnostics.start();
         debug_assert!(self.frame.is_empty());
         self.frame.resize(8, 0);
@@ -116,6 +136,7 @@ impl Journal {
         self.diagnostics.elapsed("journal_encode_ns", started);
         let started = self.diagnostics.start();
         let frame_len = self.frame.len();
+        self.poisoned = true;
         let write_result = self.file.write_all(&self.frame);
         clear_frame(&mut self.frame);
         write_result?;
@@ -125,7 +146,143 @@ impl Journal {
         self.diagnostics.elapsed("journal_sync_ns", started);
         self.syncs += 1;
         self.bytes += frame_len as u64;
+        self.durable_end += frame_len as u64;
+        self.poisoned = false;
+        if let Some(worker) = &self.background {
+            worker
+                .durable_end
+                .store(self.durable_end, Ordering::Release);
+        }
         Ok(())
+    }
+
+    pub(crate) fn start_checkpoint(&mut self, payload: Vec<u8>) -> Result<()> {
+        self.poll_checkpoint()?;
+        if self.background.is_none() {
+            match CheckpointWorker::start(
+                &self.path,
+                payload,
+                self.durable_end,
+                self.diagnostics.clone(),
+            ) {
+                Ok(worker) => {
+                    self.background = Some(worker);
+                    self.checkpoint_started += 1;
+                }
+                Err(_) => self.checkpoint_abandoned += 1,
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn invalidate_checkpoint(&self) {
+        if let Some(worker) = &self.background {
+            worker.cancelled.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn checkpoint_stats(&self) -> serde_json::Value {
+        serde_json::json!({
+            "started": self.checkpoint_started,
+            "published": self.checkpoint_published,
+            "abandoned": self.checkpoint_abandoned,
+        })
+    }
+
+    pub(crate) fn poll_checkpoint(&mut self) -> Result<()> {
+        let Some(mut worker) = self.background.take() else {
+            return Ok(());
+        };
+        if !worker.awaiting_preparation() {
+            if !worker.stopped() {
+                self.background = Some(worker);
+            }
+            return Ok(());
+        }
+        let prepared = match worker.ready.try_recv() {
+            Ok(result) => result.ok(),
+            Err(TryRecvError::Empty) => {
+                self.background = Some(worker);
+                return Ok(());
+            }
+            Err(TryRecvError::Disconnected) => None,
+        };
+        let result = match prepared {
+            Some(prepared) if !worker.cancelled.load(Ordering::Acquire) => {
+                self.publish_prepared(prepared, CheckpointFailure::None)
+            }
+            _ => Ok(None),
+        };
+        match result {
+            Ok(files) => {
+                if files.is_some() {
+                    self.checkpoint_published += 1;
+                } else {
+                    self.checkpoint_abandoned += 1;
+                }
+                worker.finish(files);
+                self.background = Some(worker);
+                Ok(())
+            }
+            Err(error) => {
+                worker.finish(None);
+                self.background = Some(worker);
+                Err(error)
+            }
+        }
+    }
+
+    fn publish_prepared(
+        &mut self,
+        mut prepared: Prepared,
+        failure: CheckpointFailure,
+    ) -> Result<Option<(File, File)>> {
+        if self.poisoned {
+            bail!("application journal is poisoned");
+        }
+        let Some(final_bytes) = self.durable_end.checked_sub(prepared.copied_through) else {
+            return Ok(None);
+        };
+        if final_bytes > FINAL_TAIL_BYTES {
+            return Ok(None);
+        }
+        if final_bytes != 0 {
+            let started = self.diagnostics.start();
+            if prepared.copy_through(self.durable_end).is_err() {
+                return Ok(None);
+            }
+            self.diagnostics
+                .elapsed("journal_checkpoint_write_ns", started);
+            let started = self.diagnostics.start();
+            if prepared.destination.sync_all().is_err() {
+                return Ok(None);
+            }
+            self.diagnostics
+                .elapsed("journal_checkpoint_sync_ns", started);
+        }
+
+        if failure == CheckpointFailure::AfterTemporarySync {
+            bail!("injected failure before background checkpoint rename");
+        }
+        // The sync above fences the captured snapshot and every acknowledged
+        // append through the exclusive writer's current durable boundary.
+        self.poisoned = true;
+        let started = self.diagnostics.start();
+        fs::rename(temporary_path(&self.path), &self.path)?;
+        if failure == CheckpointFailure::AfterRename {
+            bail!("injected failure after background checkpoint rename");
+        }
+        if let Some(parent) = self.path.parent() {
+            File::open(parent)?.sync_all()?;
+        }
+        self.diagnostics
+            .elapsed("journal_checkpoint_publish_ns", started);
+        let old = std::mem::replace(&mut self.file, prepared.destination);
+        self.durable_end = prepared.file_bytes;
+        self.poisoned = false;
+        self.syncs += 1 + u64::from(final_bytes != 0);
+        self.bytes += prepared.file_bytes;
+        Ok(Some((old, prepared.source)))
     }
 
     /// Replaces all prior records with one already-encoded record.
@@ -134,6 +291,7 @@ impl Journal {
     /// synced before this writer resumes. Any failure poisons the current
     /// writer; reopening uses only the authoritative path and never the temp.
     pub fn checkpoint_payload(&mut self, payload: &[u8]) -> Result<()> {
+        self.invalidate_checkpoint();
         self.checkpoint_payload_inner(payload, CheckpointFailure::None)
     }
 
@@ -197,6 +355,7 @@ impl Journal {
         })();
         let reopened = result?;
         self.file = reopened;
+        self.durable_end = frame_len as u64;
         self.poisoned = false;
         self.syncs = self.syncs.saturating_add(1);
         self.bytes = self.bytes.saturating_add(frame_len as u64);

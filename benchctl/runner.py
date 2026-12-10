@@ -152,7 +152,9 @@ def run_case(implementation: str, directory: Path, data: Path, options, *, comma
         getattr(options, "openraft_async_flush", False),
         getattr(options, "snapshot_interval_entries", 0),
         getattr(options, "application_checkpoint_bytes", DEFAULT_APPLICATION_CHECKPOINT_BYTES),
-        getattr(options, "wal_reclamation_bytes", DEFAULT_WAL_RECLAMATION_BYTES))
+        getattr(options, "wal_reclamation_bytes", DEFAULT_WAL_RECLAMATION_BYTES),
+        getattr(options, "background_checkpoint", False),
+        getattr(options, "wal_retirement_budget_bytes", None))
     load = None
     try:
         cluster.start()

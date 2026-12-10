@@ -20,6 +20,6 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 rafter = { git = "https://github.com/zraftz/rafter.git", rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0" }
-rafter-runtime = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }
-rafter-storage = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }
-rafter-codec = { git = "https://github.com/zraftz/rafter-transport.git", rev = "242441e4caf3368ec7bea3059f0f4c89d39542de" }
+rafter-runtime = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "23f27a3da0c7a5b53dd420148b124c2ba9c0ca60" }
+rafter-storage = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "23f27a3da0c7a5b53dd420148b124c2ba9c0ca60" }
+rafter-codec = { git = "https://github.com/zraftz/rafter-transport.git", rev = "101f37199e5bbc7e69cdf610259a27274d48660f" }

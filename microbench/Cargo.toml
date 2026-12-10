@@ -11,13 +11,13 @@ publish = false
 
 [dependencies]
 rafter = { git = "https://github.com/zraftz/rafter.git", rev = "e6aa7588d1c2570b13a7a555ca9e86292d2909d0" }
-rafter-app = { git = "https://github.com/zraftz/rafter-app.git", rev = "8025da8dddef2eb8e4388b12e41d5e0bbadd9495" }
-rafter-codec = { git = "https://github.com/zraftz/rafter-transport.git", rev = "242441e4caf3368ec7bea3059f0f4c89d39542de" }
-rafter-multiraft = { git = "https://github.com/zraftz/rafter-multiraft.git", rev = "0d2e576f790cffd707443da69b29abcb9355152d" }
-rafter-runtime = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }
-rafter-service = { git = "https://github.com/zraftz/rafter-app.git", rev = "8025da8dddef2eb8e4388b12e41d5e0bbadd9495" }
-rafter-storage = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "21c1e85e47a8fc288365c5e0c475ee16daa73d17" }
-rafter-transport-tls = { git = "https://github.com/zraftz/rafter-transport.git", rev = "242441e4caf3368ec7bea3059f0f4c89d39542de" }
+rafter-app = { git = "https://github.com/zraftz/rafter-app.git", rev = "a960e8544f0b2a33ec555c17263256d9e12a7fb1" }
+rafter-codec = { git = "https://github.com/zraftz/rafter-transport.git", rev = "101f37199e5bbc7e69cdf610259a27274d48660f" }
+rafter-multiraft = { git = "https://github.com/zraftz/rafter-multiraft.git", rev = "c274d6e842f66d8a2b54fe3d01dec447ee0f3e13" }
+rafter-runtime = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "23f27a3da0c7a5b53dd420148b124c2ba9c0ca60" }
+rafter-service = { git = "https://github.com/zraftz/rafter-app.git", rev = "a960e8544f0b2a33ec555c17263256d9e12a7fb1" }
+rafter-storage = { git = "https://github.com/zraftz/rafter-runtime.git", rev = "23f27a3da0c7a5b53dd420148b124c2ba9c0ca60" }
+rafter-transport-tls = { git = "https://github.com/zraftz/rafter-transport.git", rev = "101f37199e5bbc7e69cdf610259a27274d48660f" }
 
 # tikv/raft-rs. prost-codec instead of the default protobuf-codec: the
 # protobuf codec's build script rejects modern protoc (>= 21.x) and its

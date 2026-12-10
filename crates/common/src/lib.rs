@@ -64,6 +64,10 @@ pub struct Config {
     pub snapshot_interval_entries: u64,
     #[serde(default = "application_checkpoint_bytes")]
     pub application_checkpoint_bytes: u64,
+    #[serde(default)]
+    pub background_checkpoint: bool,
+    #[serde(default)]
+    pub wal_retirement_budget_bytes: Option<u64>,
     #[serde(default = "wal_reclamation_bytes")]
     pub wal_reclamation_bytes: u64,
 }
@@ -111,6 +115,11 @@ impl Config {
         }
         if implementation != "openraft" && self.openraft_async_flush {
             bail!("async OpenRaft flushing requires the OpenRaft adapter")
+        }
+        if (self.background_checkpoint || self.wal_retirement_budget_bytes.is_some())
+            && (implementation != "rafter" || self.snapshot_interval_entries == 0)
+        {
+            bail!("background maintenance requires Rafter with snapshots");
         }
         if implementation != "rafter"
             && (self.application_checkpoint_bytes != application_checkpoint_bytes()
@@ -209,6 +218,8 @@ impl Config {
             || c.snapshot_interval_entries > 1_000_000_000
             || c.application_checkpoint_bytes == 0
             || c.application_checkpoint_bytes > 1024 * 1024 * 1024
+            || c.wal_retirement_budget_bytes
+                .is_some_and(|budget| budget <= c.wal_reclamation_bytes)
             || c.wal_reclamation_bytes == 0
             || c.wal_reclamation_bytes > 1024 * 1024 * 1024
         {

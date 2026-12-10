@@ -456,7 +456,12 @@ async fn main() -> Result<()> {
     let raft_dir = config.data_dir.join("raft");
     std::fs::create_dir_all(&raft_dir)?;
     std::fs::File::open(&config.data_dir)?.sync_all()?;
-    let (hard, log, snap) = storage::open(&raft_dir, config.wal_reclamation_bytes)?.into_parts();
+    let (hard, log, snap) = storage::open(
+        &raft_dir,
+        config.wal_reclamation_bytes,
+        config.wal_retirement_budget_bytes,
+    )?
+    .into_parts();
     let peers = config
         .peers
         .keys()

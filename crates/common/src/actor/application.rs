@@ -74,11 +74,7 @@ impl Application {
 
     pub fn maintain_snapshot(&mut self, snapshot: EncodedApplicationSnapshot) -> Result<()> {
         match self {
-            Self::Inline(model) => {
-                model.maintain_checkpoint_snapshot(&snapshot)?;
-                model.recycle_snapshot_payload(snapshot.payload);
-                Ok(())
-            }
+            Self::Inline(model) => model.maintain_encoded_snapshot(snapshot),
             Self::Worker(worker) => worker.maintain_snapshot(snapshot),
         }
     }

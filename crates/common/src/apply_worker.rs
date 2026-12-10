@@ -72,9 +72,7 @@ impl ApplicationStore for DurableModel {
         DurableModel::encode_snapshot(self)
     }
     fn maintain_snapshot(&mut self, snapshot: EncodedApplicationSnapshot) -> Result<()> {
-        self.maintain_checkpoint_snapshot(&snapshot)?;
-        self.recycle_snapshot_payload(snapshot.payload);
-        Ok(())
+        self.maintain_encoded_snapshot(snapshot)
     }
     fn install_snapshot(&mut self, snapshot: ApplicationSnapshot) -> Result<()> {
         self.install_snapshot(snapshot)
