@@ -212,14 +212,10 @@ def main() -> None:
                 raise RuntimeError(str(verdict))
             if case["options"].get("background_checkpoint", False):
                 observed = json.loads((directory / "snapshot-after-scenario.json").read_text())
-                checkpoints = {
-                    node: response["info"]["application"]["checkpoint_worker"]
-                    for node, response in observed.items()
-                }
-                write_json(directory / "checkpoint-worker-activity.json", checkpoints)
                 if not any(
-                    response["info"]["leader"] and checkpoints[node]["published"] > 0
-                    for node, response in observed.items()
+                    response["info"]["leader"]
+                    and response["info"]["application"]["checkpoint_worker"]["published"] > 0
+                    for response in observed.values()
                 ):
                     raise RuntimeError("leader did not publish a staged application checkpoint")
             shutil.rmtree(data / name)
