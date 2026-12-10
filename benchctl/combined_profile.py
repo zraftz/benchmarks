@@ -21,7 +21,7 @@ SETTINGS = {
 }
 
 
-def record_qualification(output: Path, plan: list[dict], failures: list[dict]) -> None:
+def record_qualification(output: Path, plan: list[dict], failures: list[dict]) -> dict:
     failed = {row["case"] for row in failures}
     rows = []
     groups = defaultdict(list)
@@ -60,10 +60,11 @@ def record_qualification(output: Path, plan: list[dict], failures: list[dict]) -
         arm: max((rate for (name, rate), passes in groups.items() if name == arm and all(passes)), default=None)
         for arm, _ in groups
     }
-    write_json(output / "service-qualification.json", {
+    report = {
         "schema": 1, "settings": SETTINGS, "objective": SERVICE_OBJECTIVE,
         "highest_tested_qualifying_rate": highest, "rates": rate_rows, "repetitions": rows,
-    })
+    }
+    write_json(output / "service-qualification.json", report)
     lines = [
         "# Combined Rafter profile", "",
         "Qualification requires at least 99% achieved, p99 ≤20 ms, p99.9 ≤50 ms, and zero unsent, errors, and unknown outcomes.",
@@ -77,3 +78,4 @@ def record_qualification(output: Path, plan: list[dict], failures: list[dict]) -
         fields.append("yes" if row["qualifies"] else "no")
         lines.append("| " + " | ".join(map(str, fields)) + " |")
     (output / "service-qualification.md").write_text("\n".join(lines) + "\n")
+    return report

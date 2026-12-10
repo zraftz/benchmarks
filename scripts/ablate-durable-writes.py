@@ -16,6 +16,10 @@ from benchctl.runner import run_case
 from benchctl.suite_plan import execution_plan, load_window_plan, mode_flags
 
 
+COMBINED_QUALIFICATION_PROFILES = ("combined-profile", "combined-capacity-check")
+FROZEN_PROFILES = (*COMBINED_QUALIFICATION_PROFILES, "combined-stall-diagnostic")
+READY_WORK_PROFILES = ("ready-work", "ready-peer-batching", *COMBINED_QUALIFICATION_PROFILES)
+
 WAL_INLINE = ("rafter", "wal", "inline")
 REPLACE_INLINE = ("rafter", "replace", "inline")
 WAL_MESSAGES = ("rafter", "wal", "messages")
@@ -98,6 +102,15 @@ PROFILES = {
         "repetitions": 3,
         "rates": [1000, 3000, 5000, 8000],
         "diagnostic_rates": [1000, 8000],
+        "duration": 32,
+        "warmup": 6,
+        "rotate_rates": True,
+    },
+    "combined-capacity-check": {
+        "variants": {"snapshots-off": WAL_MESSAGES, "intended-maintenance": WAL_MESSAGES},
+        "repetitions": 3,
+        "rates": [3000, 4000],
+        "diagnostic_rates": [4000],
         "duration": 32,
         "warmup": 6,
         "rotate_rates": True,
@@ -195,6 +208,10 @@ def profile_plan(profile: str) -> list[dict]:
         "candidate_durable_completion_priority": False,
     }
     plan = execution_plan(suite)
+    if profile == "combined-capacity-check":
+        # The 3,000-rate reference uses the intended maintenance profile.
+        plan = [case for case in plan
+                if case["options"]["rate"] != 3000 or case["arm"] == "intended-maintenance"]
     for case in plan:
         engine, _, mode = variants[case["arm"]]
         options = case["options"]
@@ -219,7 +236,7 @@ def profile_plan(profile: str) -> list[dict]:
                 options["require_application_checkpoint"] = False
             if options["diagnostics"]:
                 options.update(duration=60, warmup=10, trace_slowest_per_second=True)
-        if profile in ("combined-profile", "combined-stall-diagnostic"):
+        if profile in FROZEN_PROFILES:
             options.update(COMBINED_SETTINGS)
             rate = options["rate"]
             active = case["arm"] == "intended-maintenance"
@@ -227,7 +244,7 @@ def profile_plan(profile: str) -> list[dict]:
                 # Preserve repeated maintenance at lower rates with the same
                 # thresholds for every repetition of that offered rate.
                 interval, mib = {
-                    1000: (12_000, 8), 3000: (34_000, 24),
+                    1000: (12_000, 8), 3000: (34_000, 24), 4000: (45_500, 32),
                     5000: (57_000, 40), 8000: (100_000, 64),
                 }[rate]
                 options.update(snapshot_interval_entries=interval,
@@ -364,16 +381,16 @@ def main() -> None:
             verdict = verify(directory)
             if verdict["status"] != "passed":
                 raise RuntimeError(str(verdict))
-            if args.profile in ("append-window-capacity", "coordinated-preparation", "ready-work",
-                                "ready-peer-batching", "combined-profile", "combined-stall-diagnostic"):
+            if args.profile in ("append-window-capacity", "coordinated-preparation",
+                                *READY_WORK_PROFILES, "combined-stall-diagnostic"):
                 after = json.loads((directory / "after-measurement-status.json").read_text())
                 for response in after.values():
                     settings = response["info"]["adapter_settings"]
                     for field in ("max_inflight_appends", "max_inflight_bytes"):
                         if settings[field] != case["options"][field]:
                             raise RuntimeError(f"runtime {field} differs from the requested window")
-            if (args.profile in ("ready-work", "ready-peer-batching", "combined-profile")
-                    and case["options"]["rate"] >= (3000 if args.profile == "combined-profile" else 8000)):
+            ready_work_rate = 3000 if args.profile in COMBINED_QUALIFICATION_PROFILES else 8000
+            if args.profile in READY_WORK_PROFILES and case["options"]["rate"] >= ready_work_rate:
                 before = json.loads((directory / "before.json").read_text())
                 node, leader = next((node, response["info"]) for node, response in after.items()
                                     if response["info"]["leader"])
@@ -381,7 +398,7 @@ def main() -> None:
                 combined = leader["engine"]["ready_combination"]["batches"] - prior
                 if bool(combined) != case["options"]["combine_peer_proposals"]:
                     raise RuntimeError("leader mixed-step activity differs from the requested policy")
-                if args.profile in ("ready-peer-batching", "combined-profile"):
+                if args.profile in ("ready-peer-batching", *COMBINED_QUALIFICATION_PROFILES):
                     sizes = leader["peer_batch_sizes"]
                     prior_sizes = before[node]["info"]["peer_batch_sizes"]
                     observed = {int(size) for size, count in sizes.items()
@@ -405,7 +422,7 @@ def main() -> None:
                 if (leader["application"]["checkpoint_worker"]["published"]
                         <= baseline["application"]["checkpoint_worker"]["published"]):
                     raise RuntimeError("leader did not publish a staged application checkpoint")
-                if args.profile in ("staged-raft-snapshot", "coordinated-preparation", "combined-profile"):
+                if args.profile in ("staged-raft-snapshot", "coordinated-preparation", *COMBINED_QUALIFICATION_PROFILES):
                     wal = leader["engine"]["wal_retirement"]
                     if wal["completed"] <= baseline["engine"]["wal_retirement"]["completed"]:
                         raise RuntimeError("leader did not retire a WAL generation on the worker")
@@ -419,11 +436,17 @@ def main() -> None:
             failures.append({"case": name, "error": str(error)})
 
     write_json(output / "completion.json", {"failures": failures})
-    if args.profile == "combined-profile":
-        record_qualification(output, plan, failures)
+    qualification = None
+    if args.profile in COMBINED_QUALIFICATION_PROFILES:
+        qualification = record_qualification(output, plan, failures)
     render(output, output / "report.html")
     if failures:
         raise SystemExit(f"{len(failures)} cases failed; evidence retained")
+    if args.profile == "combined-capacity-check":
+        reference = next(row for row in qualification["rates"]
+                         if row["arm"] == "intended-maintenance" and row["offered_per_second"] == 3000)
+        if reference["passes"] != reference["repetitions"]:
+            raise SystemExit("The 3,000-write maintenance reference missed the service objective; evidence retained")
 
 
 if __name__ == "__main__":
